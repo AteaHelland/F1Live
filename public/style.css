@@ -791,7 +791,9 @@ body[data-ins="rail"] .ins-main { display: grid; grid-template-columns: 168px mi
 
 /* column picker in the arrange bar */
 .lb-cols { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; }
-.lb-cols .chip-btn { min-width: 34px; padding: 3px 0; text-align: center; }
+.lb-cols .chip-btn { min-width: 34px; padding: 3px 0; text-align: center; position: relative; }
+/* a dot marks column counts that have a layout of their own saved */
+.lb-cols .chip-btn.saved::after { content: ''; position: absolute; top: 3px; right: 4px; width: 5px; height: 5px; border-radius: 50%; background: var(--red); }
 
 @media (max-width: 640px) {
   /* the sidebar becomes a scrolling row of the views above the chart */

@@ -2915,10 +2915,31 @@ const layoutKey = () => (narrowMQ.matches ? 'layoutNarrow' : 'layoutWide');
 // Only one of the insights card and the per-view cards is in use at a time.
 const cardInUse = (id) => (id === 'insCard' ? insStyle !== 'cards' : id.startsWith('ins-') ? insStyle === 'cards' : true);
 
-function getLayout() {
-  const def = narrowMQ.matches ? DEFAULT_NARROW : DEFAULT_WIDE;
+// Saved per screen size as { n, byCols: { 2: layout, 3: layout, … } }: every column count keeps
+// its own arrangement, so going 2 → 3 → 2 brings the 2-column layout back as it was.
+function getSaved() {
   const saved = store.get(layoutKey(), null);
-  if (!saved) return clone(def);
+  if (!saved) return { n: 0, byCols: {} };
+  if (saved.byCols) return saved;
+  // Saved before each column count had its own layout: { cols, hidden } or { main, side }.
+  const n = Array.isArray(saved.cols) ? saved.cols.length : narrowMQ.matches ? 1 : 2;
+  return { n, byCols: { [n]: saved } };
+}
+const defaultLayout = () => clone(narrowMQ.matches ? DEFAULT_NARROW : DEFAULT_WIDE);
+
+function getLayout(n) {
+  const all = getSaved();
+  const want = n || all.n;
+  const saved = all.byCols[want];
+  if (!saved) {
+    const def = defaultLayout();
+    return !want || want === def.cols.length ? def : spread(def, want);
+  }
+  return normalize(saved);
+}
+
+function normalize(saved) {
+  const def = defaultLayout();
   const ids = Object.keys(CARDS);
   const seen = new Set();
   const keep = (arr) => (arr || []).filter((id) => ids.includes(id) && !seen.has(id) && seen.add(id));
@@ -2970,22 +2991,38 @@ function applyLayout() {
     el.classList.toggle('user-hidden', hidden && !editing);
     el.classList.toggle('edit-hidden', hidden && editing);
   }));
-  for (const b of document.querySelectorAll('[data-cols]')) b.classList.toggle('on', Number(b.dataset.cols) === n);
+  for (const b of document.querySelectorAll('#layoutCols [data-cols]')) {
+    b.classList.toggle('on', Number(b.dataset.cols) === n);
+    b.classList.toggle('saved', Boolean(getSaved().byCols[b.dataset.cols]));
+  }
+  if (editing) renderLayoutHint();
   if (editing) renderLayoutControls(L);
   insReset(); // chart widths may have changed
   dirty = true;
 }
 
 function saveLayout(L) {
-  store.set(layoutKey(), L);
+  const all = getSaved();
+  const n = L.cols.length;
+  store.set(layoutKey(), { n, byCols: { ...all.byCols, [n]: L } });
   applyLayout();
 }
 
-// A different number of columns: keep the reading order, and fill columns so they end up
-// about the same height (each card goes to the shortest column so far).
+// Switch column count: use the layout saved for that count, or make one from the current
+// layout the first time.
 function setColumns(n) {
   const L = getLayout();
   if (L.cols.length === n) return;
+  const all = getSaved();
+  if (all.byCols[n]) {
+    store.set(layoutKey(), { ...all, n });
+    applyLayout();
+  } else saveLayout(spread(L, n));
+}
+
+// Spread a layout over n columns: keep the reading order, and fill columns so they end up
+// about the same height (each card goes to the shortest column so far).
+function spread(L, n) {
   const order = L.cols.flat();
   const cols = Array.from({ length: n }, () => []);
   const h = new Array(n).fill(0);
@@ -2997,8 +3034,7 @@ function setColumns(n) {
     cols[ci].push(id);
     if (used) { h[ci] += (cardHeights[id] || 200) + 16; last = ci; }
   }
-  L.cols = cols;
-  saveLayout(L);
+  return { cols, hidden: [...L.hidden] };
 }
 
 function renderLayoutControls(L) {
@@ -3056,13 +3092,18 @@ function insertAtVisible(arr, id, pos) {
   arr.push(id);
 }
 
+function renderLayoutHint() {
+  const n = getLayout().cols.length;
+  $('layoutHint').textContent = `· ${narrowMQ.matches ? 'this screen size' : 'wide screens'} · ${n} column${n > 1 ? 's' : ''}`;
+  $('layoutReset').title = `Reset the ${n}-column layout`;
+}
 function setEditing(on) {
   if (on) cardHeights = Object.fromEntries(Object.keys(CARDS).map((id) => [id, $(id).offsetHeight]));
   editing = on;
   document.body.classList.toggle('editing', on);
   $('layoutBar').hidden = !on;
   $('layoutBtn').classList.toggle('on', on);
-  $('layoutHint').textContent = narrowMQ.matches ? '· this screen size' : '· wide screens';
+  renderLayoutHint();
   if (!on) for (const c of document.querySelectorAll('.lay-ctl')) c.remove();
   applyLayout();
 }
@@ -3072,7 +3113,14 @@ $('layoutCols').innerHTML = Array.from({ length: MAX_COLS }, (_, i) =>
 $('layoutCols').addEventListener('click', (e) => { const b = e.target.closest('[data-cols]'); if (b) setColumns(Number(b.dataset.cols)); });
 $('layoutBtn').addEventListener('click', () => setEditing(!editing));
 $('layoutDone').addEventListener('click', () => setEditing(false));
-$('layoutReset').addEventListener('click', () => { store.set(layoutKey(), null); applyLayout(); });
+$('layoutReset').addEventListener('click', () => {
+  const all = getSaved();
+  const n = getLayout().cols.length;
+  const byCols = { ...all.byCols };
+  delete byCols[n];
+  store.set(layoutKey(), { n, byCols });
+  applyLayout();
+});
 $('grid').addEventListener('click', (e) => {
   const b = e.target.closest('[data-lay]');
   if (b) { e.stopPropagation(); layoutAction(b.dataset.lay, b.dataset.card); }
