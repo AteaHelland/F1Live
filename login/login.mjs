@@ -216,6 +216,19 @@ async function signIn(ctx) {
 
     t = await waitForToken(ctx, page, 60000);
     if (!t) {
+      // Save the page we got stuck on before moving away from it, and name the step if we can.
+      const stuckOn = where(page);
+      await page.screenshot({ path: `${DATA}/after-submit.png`, fullPage: true }).catch(() => {});
+      await fs.writeFile(`${DATA}/after-submit.html`, await page.content().catch(() => ''), { mode: 0o600 }).catch(() => {});
+      const text = (await page.locator('body').innerText().catch(() => '')).slice(0, 6000);
+      const heading = (await page.locator('h1, h2').first().innerText({ timeout: 1000 }).catch(() => '')).trim().slice(0, 80);
+      log(`no token 60 s after submitting; stuck on ${stuckOn}${heading ? ` ("${heading}")` : ''} (saved after-submit.png/.html)`);
+      if (/verification code|verify your (email|identity|account)|one[- ]time (code|pass)|enter (the )?code|check your (email|inbox)|two[- ]factor|2fa|security code/i.test(text)) {
+        throw new Error(`F1 asked for a verification code after the password (on ${stuckOn}${heading ? `, "${heading}"` : ''}). Automatic sign-in can't answer that; see after-submit.png.`);
+      }
+      if (/terms (of use|and conditions)|accept (the|our) (updated )?(terms|privacy)|updated our (terms|privacy)/i.test(text)) {
+        throw new Error(`F1 showed a terms or consent page after the password (on ${stuckOn}${heading ? `, "${heading}"` : ''}); see after-submit.png.`);
+      }
       // Some flows only set the cookie once you land back on formula1.com.
       await go(page, HOME_URL);
       t = await waitForToken(ctx, page, 20000);
@@ -276,6 +289,8 @@ async function check(reason) {
     state.lastResult = `ok, token valid until ${exp ? new Date(exp).toISOString() : 'unknown'}`;
     await fs.rm(`${DATA}/last-error.png`, { force: true });
     await fs.rm(`${DATA}/last-error.html`, { force: true });
+    await fs.rm(`${DATA}/after-submit.png`, { force: true });
+    await fs.rm(`${DATA}/after-submit.html`, { force: true });
     log(`${reason}: ${state.lastResult}`);
   } catch (e) {
     state.failures += 1;
