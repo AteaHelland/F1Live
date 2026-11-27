@@ -16,7 +16,8 @@ const LOGIN_URL = env('LOGIN_URL', 'https://account.formula1.com/#/en/login?redi
 const HOME_URL = env('HOME_URL', 'https://www.formula1.com/');
 const CHECK_HOURS = Number(env('CHECK_HOURS', '6'));
 const RENEW_HOURS = Number(env('RENEW_HOURS', '36'));   // sign in again when less than this is left
-const MAX_FAILURES = Number(env('MAX_FAILURES', '3'));  // then stop trying until you press /run
+const MAX_FAILURES = Number(env('MAX_FAILURES', '3'));  // then only try once every RETRY_HOURS
+const RETRY_HOURS = Number(env('RETRY_HOURS', '24'));
 const PORT = Number(env('PORT', '3081'));
 const DATA = env('DATA_DIR', '/data');
 const STATE_FILE = `${DATA}/login-state.json`;
@@ -282,7 +283,7 @@ async function check(reason) {
     state.lastResult = `failed: ${e.message}`;
     if (state.failures >= MAX_FAILURES) {
       state.paused = true;
-      state.lastResult += ` (stopped after ${state.failures} failures so F1 doesn't lock the account; fix it, then press run)`;
+      state.lastResult += ` (${state.failures} failures in a row: trying once every ${RETRY_HOURS} h so F1 doesn't lock the account; POST /run to try now)`;
     }
     log(`${reason}: ${state.lastResult}`);
   } finally {
@@ -333,6 +334,11 @@ http.createServer(async (req, res) => {
 
 await fs.mkdir(DATA, { recursive: true });
 await loadState();
-if (state.paused) log(`paused after repeated failures: ${state.lastResult}. POST /run to try again.`);
-else check('startup');
+// After repeated failures, try once every RETRY_HOURS instead of every CHECK_HOURS, so it picks
+// up again by itself if F1 starts accepting the sign-in again.
+const retryDue = () => !state.lastAttempt || Date.now() - state.lastAttempt >= RETRY_HOURS * 3.6e6;
+if (!state.paused) check('startup');
+else if (retryDue()) check('daily retry');
+else log(`after repeated failures, next try around ${new Date(state.lastAttempt + RETRY_HOURS * 3.6e6).toISOString()}: ${state.lastResult}`);
 setInterval(() => { if (!state.paused) check('scheduled'); }, CHECK_HOURS * 3.6e6);
+setInterval(() => { if (state.paused && retryDue()) check('daily retry'); }, 3.6e6); // looked at hourly
