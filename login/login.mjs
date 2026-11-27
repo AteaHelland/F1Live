@@ -220,13 +220,17 @@ async function signIn(ctx) {
       const stuckOn = where(page);
       await page.screenshot({ path: `${DATA}/after-submit.png`, fullPage: true }).catch(() => {});
       await fs.writeFile(`${DATA}/after-submit.html`, await page.content().catch(() => ''), { mode: 0o600 }).catch(() => {});
-      const text = (await page.locator('body').innerText().catch(() => '')).slice(0, 6000);
+      // Read the form area only: the footer always has "Terms of use" and similar links.
+      const text = (await page.locator('main, form, [role=main]').first().innerText({ timeout: 1000 }).catch(() => '')).slice(0, 6000);
       const heading = (await page.locator('h1, h2').first().innerText({ timeout: 1000 }).catch(() => '')).trim().slice(0, 80);
       log(`no token 60 s after submitting; stuck on ${stuckOn}${heading ? ` ("${heading}")` : ''} (saved after-submit.png/.html)`);
       if (/verification code|verify your (email|identity|account)|one[- ]time (code|pass)|enter (the )?code|check your (email|inbox)|two[- ]factor|2fa|security code/i.test(text)) {
         throw new Error(`F1 asked for a verification code after the password (on ${stuckOn}${heading ? `, "${heading}"` : ''}). Automatic sign-in can't answer that; see after-submit.png.`);
       }
-      if (/terms (of use|and conditions)|accept (the|our) (updated )?(terms|privacy)|updated our (terms|privacy)/i.test(text)) {
+      if (/something went wrong|try again later|unable to (sign|log) ?in/i.test(text)) {
+        throw new Error(`F1 refused the sign-in with a generic "something went wrong" (on ${stuckOn}). If signing in by hand in a normal browser works, F1 is blocking the automated browser; see after-submit.png.`);
+      }
+      if (/accept (the|our) (updated )?(terms|privacy)|updated our (terms|privacy)|agree to (the|our) (updated )?terms/i.test(text)) {
         throw new Error(`F1 showed a terms or consent page after the password (on ${stuckOn}${heading ? `, "${heading}"` : ''}); see after-submit.png.`);
       }
       // Some flows only set the cookie once you land back on formula1.com.
