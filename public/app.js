@@ -1414,11 +1414,8 @@ function renderMap() {
     note.innerHTML = key == null ? 'The track map appears when a session starts.' : 'Loading track…';
     return;
   }
-  if (!entries) {
-    note.innerHTML = status?.live?.positionEnabled || status?.demo
-      ? 'Waiting for car positions…'
-      : 'Car positions need your F1 TV sign-in · <button type="button" data-open-settings>Add it</button>';
-  } else note.textContent = '';
+  if (!entries) note.innerHTML = authNote('Car positions', 'Waiting for car positions…', '');
+  else note.textContent = '';
   if (!entries) return;
 
   const drivers = state.DriverList || {};
@@ -1513,9 +1510,7 @@ function renderTele() {
   const buf = num ? teleBuf.get(num) : null;
   const s = buf?.[buf.length - 1];
   if (!s) {
-    el.innerHTML = `<div class="empty small">${status?.live?.positionEnabled || status?.demo
-      ? 'Waiting for car data…'
-      : 'Telemetry needs your F1 TV sign-in · <button type="button" class="link" data-open-settings>Add it</button>'}</div>`;
+    el.innerHTML = `<div class="empty small">${authNote('Telemetry', 'Waiting for car data…', 'link')}</div>`;
     return;
   }
   const rpmPct = Math.max(0, Math.min(100, ((s.rpm - 4000) / 9000) * 100));
@@ -1569,6 +1564,21 @@ function renderGhost(entries) {
     <circle r="${r * 1.5}" stroke="${colorOf(target)}" stroke-width="${r * 0.4}" stroke-dasharray="${r * 0.6} ${r * 0.45}"/>
     <text x="${r * 2}" y="${-r * 1.2}" font-size="${fs}" stroke-width="${fs * 0.18}">${esc(tlaOf(target))} pit → P${w.pos}</text>
   </g>`;
+}
+
+// Why car positions or telemetry aren't showing. They need the F1 TV token, but the server only
+// finds out whether F1 accepts it once it's connected during a session, so "not confirmed yet"
+// between sessions isn't the same as "no sign-in".
+function authNote(what, waiting, btnClass) {
+  const add = (label) => `<button type="button"${btnClass ? ` class="${btnClass}"` : ''} data-open-settings>${label}</button>`;
+  const live = status?.live || {};
+  const tok = status?.token || {};
+  if (live.positionEnabled || status?.demo) return waiting;
+  if (!tok.present) return `${what} need${what.endsWith('s') ? '' : 's'} your F1 TV sign-in · ${add('Add it')}`;
+  if (tok.expires && Date.parse(tok.expires) < Date.now()) return `Your F1 TV token has expired · ${add('Paste a new one')}`;
+  if (live.tokenRejected) return `F1 didn't accept your F1 TV token · ${add('Paste a fresh one')}`;
+  if (live.status === 'connected') return `F1 didn't unlock ${what.toLowerCase()} with this token · ${add('Paste a fresh one')}`;
+  return `${what} appear${what.endsWith('s') ? '' : 's'} when a session is live. Your F1 TV token is saved.`;
 }
 
 // ---------- race control, team radio ----------
