@@ -1573,6 +1573,12 @@ function authNote(what, waiting, btnClass) {
   const add = (label) => `<button type="button"${btnClass ? ` class="${btnClass}"` : ''} data-open-settings>${label}</button>`;
   const live = status?.live || {};
   const tok = status?.token || {};
+  // A saved session or replay only has what F1 sent while it was recorded, whatever the
+  // token is now. F1 sends no positions or telemetry without a valid F1 TV token.
+  if (viewing) {
+    if (replay && replay.loading) return 'Loading the recording…';
+    return `This recording has no ${what.toLowerCase()} here. F1 only sends ${what === 'Telemetry' ? 'it' : 'them'} with a valid F1 TV token, so the token had most likely run out when this session was recorded.`;
+  }
   if (live.positionEnabled || status?.demo) return waiting;
   if (!tok.present) return `${what} need${what.endsWith('s') ? '' : 's'} your F1 TV sign-in · ${add('Add it')}`;
   if (tok.expires && Date.parse(tok.expires) < Date.now()) return `Your F1 TV token has expired · ${add('Paste a new one')}`;
