@@ -31,6 +31,20 @@ These show the built-in demo (`DEMO=1`), which uses made-up teams and drivers.
 
 The replay bar on its own: ![Replay markers](docs/screenshots/14-replay-markers.png)
 
+### Layouts and the Beta view
+
+| ![Insights as a menu](docs/screenshots/17-insights-menu.png) | ![Insights with a sidebar](docs/screenshots/18-insights-sidebar.png) |
+|---|---|
+| Insights layout: Menu | Insights layout: Sidebar |
+| ![Insights in groups](docs/screenshots/19-insights-groups.png) | ![Arranging cards in 3 columns](docs/screenshots/20-arrange-columns.png) |
+| Insights layout: Groups | Arranging cards, with 1–5 columns |
+| ![Beta view during a race](docs/screenshots/21-beta-race.png) | ![Beta view in qualifying](docs/screenshots/22-beta-qualifying.png) |
+| Beta: every insight its own card | Beta in qualifying: race-only cards step aside (Strategy folded) |
+| ![How this works](docs/screenshots/23-beta-help.png) | ![Dragging a card in Beta](docs/screenshots/24-beta-arrange.png) |
+| Beta: "how this works" on each insight card | Beta arranging: drag and drop, eye to hide |
+| ![Phone: Beta view](docs/screenshots/25-phone-beta.png) | |
+| On a phone: Beta in qualifying | |
+
 ## What it shows
 
 **Between race weekends**
@@ -86,9 +100,14 @@ The replay bar on its own: ![Replay markers](docs/screenshots/14-replay-markers.
 - The pit ghost on the track map can be hidden in ⚙ settings (the "If pit" column always shows)
 - Pit stop log: every stop with lap, tyre change and time in the pit lane
 - Speed traps: each driver's best speed at the intermediate points, finish line and speed trap
-- Head-to-head: any two drivers side by side, with lap times and the gap between them lap by lap
-- Your own layout: tap the layout button next to ⚙ to move cards up and down, between the
-  two columns or hide them. Phones and wide screens keep separate layouts, saved in each browser
+- Head-to-head: any two drivers side by side, with sectors and the gap between them lap by lap
+- Your own layout: tap the layout button next to ⚙ to move cards, hide them and pick 1–5 columns.
+  Each column count keeps its own layout; phones and wide screens keep separate layouts, saved in
+  each browser. ⚙ → Insights layout shows the insight views as tabs, a menu, a sidebar, groups or
+  separate cards
+- Beta view (the Beta button in the header, remembered for the browser tab): every insight its own
+  card, cards that don't apply to the session hide themselves, a "how this works" explanation on
+  each, folding cards to their title bar, and drag and drop while arranging
 - The eye icon in the timing tower hides or shows a driver on the track map
 - Units: °C or °F, and km/h or mph (wind in m/s or mph), set in ⚙ settings per browser
 - Keep screen awake on phones and tablets: off, during sessions or always (⚙ settings). Needs
