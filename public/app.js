@@ -41,6 +41,14 @@ let fav = store.get('fav', ''); // favourite driver's three-letter code
 let teleTla = store.get('teleTla', '');
 let insTab = store.get('insTab', '');
 let insStyle = store.get('insStyle', 'tabs'); // tabs | menu | rail | groups | cards
+// Standard or Beta view. Beta is opt-in for this browser tab: it's remembered while the tab is
+// open (reloads included), and a new tab starts on Standard.
+let viewMode = (() => { try { return sessionStorage.getItem('f1live-view') === 'beta' ? 'beta' : 'standard'; } catch { return 'standard'; } })();
+const beta = () => viewMode === 'beta';
+const insStyleNow = () => (beta() ? 'cards' : insStyle); // Beta always shows each insight as its own card
+let helpOpen = new Set(store.get('insHelpOpen', []));      // Beta: cards with "how this works" open
+let folded = new Set(store.get('foldedCards', []));        // Beta: cards folded to their title bar
+let layoutHidden = new Set();                              // hidden cards in the layout on screen
 let insGroupLast = store.get('insGroupLast', {}); // last view picked in each group
 let insKey = '';             // what the insights body shows now; '' = redraw
 const insKeys = {};          // the same per card, when every view is its own card
@@ -1617,18 +1625,96 @@ audio.addEventListener('error', () => { playing = null; radioKey = ''; dirty = t
 // ---------- insights: strategy, race trace, standings, results ----------
 const isRaceSession = () => sessionType() === 'Race';
 const INS_GROUPS = [['race', 'Race'], ['drivers', 'Drivers'], ['season', 'Season']];
+// What each insight shows and how to read it (the ? on each card in the Beta view).
+const INS_HELP = {
+  strategy: `<p>Every driver's tyre stints as bars, in running order. Each bar is one set of tyres; its colour is the compound and the number is how many laps that set has done.</p>
+<ul><li><b>Colours:</b> red soft, yellow medium, white hard, green intermediate, blue wet. A <b>faded</b> bar is a used set (it already had laps on it when it was fitted).</li>
+<li><b>The axis</b> runs to the full race distance in races, so the empty space to the right is what's still to come. The thin line marks the current lap.</li>
+<li><b>Look for</b> who still has to stop, who is on much older tyres than the cars around them, and who has split strategy onto a different compound.</li>
+<li><b>In practice</b> each bar is a run. Long runs on one set usually mean race simulations, short ones are qualifying runs.</li></ul>
+<p class="muted">Tap or hover a bar for the exact laps. Comes straight from F1's tyre data, so it fills in for the whole session, even before the page was opened.</p>`,
+  trace: `<p>The gap from each driver to the leader at the end of every lap, one line per driver. The leader is the flat line along the top; the lower a line, the further behind.</p>
+<ul><li><b>A line that suddenly drops</b> by about 20 seconds is a pit stop. When it levels out again, compare it with the cars around it to see whether the stop gained or lost places.</li>
+<li><b>Lines getting closer</b> means a car is catching the one ahead; <b>lines crossing</b> is a change of position.</li>
+<li><b>Shaded bands</b> are a safety car, virtual safety car or red flag. Gaps shrink there because the field bunches up, which is why a stop under a safety car is "cheap".</li>
+<li>Lapped cars drop off the chart.</li></ul>
+<p class="muted">Built lap by lap while the dashboard runs on the server, so it starts at the first lap it saw. Use Top 5 / Top 10 / All to cut the clutter and tap a name to highlight one driver.</p>`,
+  positions: `<p>Every driver's position at the end of each lap, starting from the grid (lap 0). P1 is at the top.</p>
+<ul><li><b>Lines crossing</b> are position changes: overtakes, pit stops or incidents.</li>
+<li><b>A dip and climb back</b> over a few laps is usually a pit-stop cycle: a driver drops places when they stop and gets them back when the others stop.</li>
+<li><b>A dot</b> marks where a driver retired.</li>
+<li><b>Shaded bands</b> are a safety car, virtual safety car or red flag.</li></ul>
+<p class="muted">Hover or tap a lap to see the order then, with places gained ▲ or lost ▼ since the start. Builds up while the dashboard runs on the server.</p>`,
+  pits: `<p>Every pit stop in this race, newest first: the lap, which stop it was for that driver, the tyres before → after, and the time in the pit lane.</p>
+<ul><li><b>Pit lane time</b> runs from pit entry to pit exit. It includes driving the pit lane at the speed limit, so 20–25 seconds is normal and it depends on the track. Compare drivers in the same race, not between races.</li>
+<li><b>Purple</b> is the quickest stop so far. One that's a few seconds slower than the rest usually means a slow wheel change or being held for traffic.</li>
+<li><b>"used"</b> means the new set had laps on it already (often from qualifying).</li></ul>
+<p class="muted">Only races and sprints have pit stops worth tracking, so this card is hidden in practice and qualifying.</p>`,
+  battles: `<p>Every car within one second of the car ahead, which in F1 means close enough to attack.</p>
+<ul><li><b>Left</b> is the chaser, <b>right</b> the car ahead, each with their tyre and its age in laps. Fresher tyres on the chaser usually mean an overtake is coming.</li>
+<li><b>The trend</b> (closing / holding / dropping back) is how the gap changed per lap over the last few laps.</li>
+<li><b>"laps"</b> is how long they've been within a second of each other. A long fight without a pass usually means the car ahead is defending well, or the chaser can't follow closely through the corners.</li>
+<li><b>Undercut watch</b> appears when a car behind could pass by pitting first: it's close behind, both are on tyres old enough to stop, and it would rejoin in clear air ("Undercut on") or into traffic ("Possible"). It's a guide, not a prediction.</li></ul>`,
+  pace: `<p>How quick each driver really was on each set of tyres: the average of their clean laps, and how much slower the laps got as the tyres wore.</p>
+<ul><li><b>Clean laps</b> leave out lap 1, out-laps and in-laps around stops, laps behind a safety car, and laps more than 7% off the driver's usual pace (traffic, cool-down laps).</li>
+<li><b>Purple average</b> is the quickest on that compound, which is the fairest comparison: compare softs with softs.</li>
+<li><b>s/lap</b> is the tyre drop-off. +0.10 means each lap was a tenth slower than the one before. Fuel burning off makes laps quicker, so real tyre wear is a little worse than shown.</li>
+<li><b>In practice</b> this is the best way to read long runs: a driver who is quick on one lap but has a high s/lap may struggle in the race.</li></ul>
+<p class="muted">Needs three clean laps on a set. Hidden in qualifying, where nobody does long runs.</p>`,
+  speeds: `<p>Each driver's top speed this session at four points around the lap.</p>
+<ul><li><b>I1 and I2</b> are the two intermediate timing points, <b>Finish</b> is the finish line, and <b>Trap</b> is the speed trap, usually at the end of the longest straight.</li>
+<li><b>Purple</b> is the fastest at that point. Tap a column header to sort by it.</li>
+<li><b>High trap speed but a slow lap</b> usually means a low-downforce setup: quick on the straights, slower in the corners. The reverse means more wing.</li>
+<li>A tow (slipstream) from a car ahead can add several km/h, so one very high number can be a lucky tow rather than raw speed.</li></ul>`,
+  h2h: `<p>Two drivers side by side. Pick them with the drop-downs; it starts with your favourite and the car next to them.</p>
+<ul><li><b>The table</b> compares position, best and last lap, the average of their last five laps, current tyre and number of stops.</li>
+<li><b>Sectors</b> show where on the lap one driver is quicker: a driver strong in one sector but losing in another often has a different setup.</li>
+<li><b>Lap times</b> (lower is faster) shows how their pace developed. Out-laps, in-laps and safety car laps are left out so the lines stay readable.</li>
+<li><b>Gap between them</b> shows whether one is catching the other, lap by lap.</li></ul>
+<p class="muted">Teammates are the fairest comparison: same car, so the difference is mostly the driver (and strategy). The charts fill in while the dashboard runs on the server.</p>`,
+  standings: `<p>The championship tables: drivers, teams, and teammate head-to-heads.</p>
+<ul><li><b>Live column</b> (during a race or sprint) shows the points each driver would get if the race finished in the current order, and how that would move the table.</li>
+<li><b>Title fight</b> works out who can still mathematically win, given the points left this season.</li>
+<li><b>Teammates</b> compares drivers in the same car: points and finishing ahead of each other.</li></ul>
+<p class="muted">Official standings update a while after each race. Hidden behind the spoiler cover if you've turned that on and haven't watched yet.</p>`,
+  results: `<p>Results of every round this season: race, sprint and qualifying.</p>
+<ul><li><b>Pick a round</b> and a session to see the finishing order, gaps and points.</li>
+<li><b>FL</b> marks the fastest lap, <b>PL</b> a pit-lane start.</li></ul>
+<p class="muted">Hidden behind the spoiler cover if you've turned that on and haven't watched the latest round yet.</p>`,
+};
+// when: 'race' = races and sprints only; 'noQuali' = not in qualifying; 'any' = always.
 const INS = [
-  { id: 'strategy', label: 'Strategy', group: 'race', render: () => renderStrategy() },
-  { id: 'trace', label: 'Race trace', group: 'race', render: () => renderTrace() },
-  { id: 'positions', label: 'Lap chart', group: 'race', render: () => renderPositions() },
-  { id: 'pits', label: 'Pit stops', group: 'race', render: () => renderPits() },
-  { id: 'battles', label: 'Battles', group: 'drivers', render: () => renderBattles() },
-  { id: 'pace', label: 'Stint pace', group: 'drivers', render: () => renderPace() },
-  { id: 'speeds', label: 'Speeds', group: 'drivers', render: () => renderSpeeds() },
-  { id: 'h2h', label: 'Head-to-head', group: 'drivers', render: () => renderH2H() },
-  { id: 'standings', label: 'Standings', group: 'season', render: () => renderStandings() },
-  { id: 'results', label: 'Results', group: 'season', render: () => renderResults() },
+  { id: 'strategy', label: 'Strategy', group: 'race', when: 'any', help: INS_HELP.strategy, render: () => renderStrategy() },
+  { id: 'trace', label: 'Race trace', group: 'race', when: 'race', help: INS_HELP.trace, render: () => renderTrace() },
+  { id: 'positions', label: 'Lap chart', group: 'race', when: 'race', help: INS_HELP.positions, render: () => renderPositions() },
+  { id: 'pits', label: 'Pit stops', group: 'race', when: 'race', help: INS_HELP.pits, render: () => renderPits() },
+  { id: 'battles', label: 'Battles', group: 'drivers', when: 'race', help: INS_HELP.battles, render: () => renderBattles() },
+  { id: 'pace', label: 'Stint pace', group: 'drivers', when: 'noQuali', help: INS_HELP.pace, render: () => renderPace() },
+  { id: 'speeds', label: 'Speeds', group: 'drivers', when: 'any', help: INS_HELP.speeds, render: () => renderSpeeds() },
+  { id: 'h2h', label: 'Head-to-head', group: 'drivers', when: 'any', help: INS_HELP.h2h, render: () => renderH2H() },
+  { id: 'standings', label: 'Standings', group: 'season', when: 'any', help: INS_HELP.standings, render: () => renderStandings() },
+  { id: 'results', label: 'Results', group: 'season', when: 'any', help: INS_HELP.results, render: () => renderResults() },
 ];
+// Beta: does this insight apply to the session on screen?
+function insRelevant(v) {
+  if (v.when === 'race') return hasSession() && isRaceSession();
+  if (v.when === 'noQuali') return !(hasSession() && qInfo());
+  return true;
+}
+const WHEN_NOTE = { race: 'races and sprints only', noQuali: 'not in qualifying' };
+// A line under the header saying which cards stepped aside for this session, and why.
+let sessionNoteKey = null;
+function renderSessionNote() {
+  const off = beta() && !editing ? INS.filter((v) => !insRelevant(v) && !layoutHidden.has(`ins-${v.id}`)) : [];
+  const key = off.map((v) => v.id).join();
+  if (key === sessionNoteKey) return;
+  sessionNoteKey = key;
+  const el = $('sessionNote');
+  el.hidden = !off.length;
+  if (!off.length) return;
+  const kind = qInfo() ? 'qualifying' : isRaceSession() ? 'this session' : hasSession() ? 'practice' : 'between sessions';
+  el.innerHTML = `<span class="sn-i">i</span><span>Hidden in ${esc(kind)}: ${esc(off.map((v) => v.label).join(', '))}. They come back by themselves when they apply.</span>`;
+}
 const insView = (id) => INS.find((v) => v.id === id) || INS[INS.length - 1];
 const groupLabel = (g) => INS_GROUPS.find(([k]) => k === g)?.[1] || '';
 function insReset() { insKey = ''; for (const k of Object.keys(insKeys)) insKeys[k] = ''; }
@@ -1638,7 +1724,9 @@ for (const v of INS) {
   const el = document.createElement('section');
   el.className = 'card ins-card insx-card';
   el.id = `ins-${v.id}`;
-  el.innerHTML = `<div class="card-head"><h2>${esc(v.label)}</h2></div><div class="ins-tools" hidden></div><div class="ins-body"></div>`;
+  const open = helpOpen.has(v.id);
+  el.innerHTML = `<div class="card-head"><h2>${esc(v.label)}</h2><button type="button" class="help-btn${open ? ' on' : ''}" data-help="${v.id}" aria-expanded="${open}" aria-label="How ${esc(v.label)} works" title="How this works">?</button></div>
+    <div class="ins-help"${open ? '' : ' hidden'}>${v.help}</div><div class="ins-tools" hidden></div><div class="ins-body"></div>`;
   document.querySelector('#grid .col').append(el);
 }
 
@@ -1648,8 +1736,9 @@ function currentInsTab() {
 }
 
 function renderInsights() {
-  document.body.dataset.ins = insStyle;
-  if (insStyle !== 'cards') {
+  document.body.dataset.ins = insStyleNow();
+  renderSessionNote();
+  if (insStyleNow() !== 'cards') {
     const tab = currentInsTab();
     renderInsNav(tab);
     insEl = { body: $('insBody'), tools: $('insTools') };
@@ -1659,7 +1748,10 @@ function renderInsights() {
   // One card per view: each keeps its own key so only the cards whose data changed redraw.
   for (const v of INS) {
     const card = $(`ins-${v.id}`);
-    if (editing || card.classList.contains('user-hidden')) continue;
+    // Beta: cards that don't apply to this session step aside (they show while arranging).
+    const off = beta() && !insRelevant(v);
+    card.classList.toggle('session-off', off);
+    if (editing || off || card.classList.contains('user-hidden') || card.classList.contains('folded')) continue;
     insEl = { body: card.querySelector('.ins-body'), tools: card.querySelector('.ins-tools') };
     insKey = insKeys[v.id] || '';
     try { v.render(); } finally { insKeys[v.id] = insKey; }
@@ -1679,7 +1771,7 @@ function setBody(key, tools, html) {
 let insNavKey = '';
 function renderInsNav(tab) {
   const v = insView(tab);
-  const key = `${insStyle}|${tab}`;
+  const key = `${insStyleNow()}|${tab}`;
   if (key === insNavKey) return;
   insNavKey = key;
   const item = (x, cls = '') => `<button type="button" role="tab" class="${cls}" data-tab="${x.id}" aria-selected="${x.id === tab}">${esc(x.label)}</button>`;
@@ -2877,9 +2969,9 @@ function renderSpoilState() {
 }
 const INS_STYLE_NAMES = { tabs: 'Tabs', menu: 'Menu', rail: 'Sidebar', groups: 'Groups', cards: 'Cards' };
 function renderInsStyle() {
-  document.body.dataset.ins = insStyle;
+  document.body.dataset.ins = insStyleNow();
   for (const b of document.querySelectorAll('[data-ins-style]')) b.classList.toggle('on', b.dataset.insStyle === insStyle);
-  $('insStyleState').textContent = INS_STYLE_NAMES[insStyle] || '';
+  $('insStyleState').textContent = (INS_STYLE_NAMES[insStyle] || '') + (beta() ? ' · Standard view only (Beta uses cards)' : '');
 }
 function renderWakeState() {
   for (const b of document.querySelectorAll('[data-wake]')) b.classList.toggle('on', b.dataset.wake === wakeMode);
@@ -2908,12 +3000,18 @@ const INS_IDS = INS.map((v) => `ins-${v.id}`);
 const INS_HIDDEN = ['positions', 'pits', 'pace', 'speeds', 'h2h', 'results'].map((id) => `ins-${id}`);
 const DEFAULT_WIDE = { cols: [['towerCard', 'insCard', ...INS_IDS], ['mapCard', 'teleCard', 'rcCard', 'radioCard', 'weekendCard']], hidden: INS_HIDDEN };
 const DEFAULT_NARROW = { cols: [['towerCard', 'mapCard', 'teleCard', 'rcCard', 'radioCard', 'insCard', ...INS_IDS, 'weekendCard']], hidden: INS_HIDDEN };
+// Beta has its own layouts, so arranging there leaves the Standard view as it was. Cards that
+// don't apply to the session hide by themselves, so nothing starts out hidden.
+const DEFAULT_WIDE_BETA = { cols: [['towerCard', 'ins-strategy', 'ins-trace', 'ins-positions', 'ins-battles', 'ins-h2h', 'ins-pace', 'insCard'],
+  ['mapCard', 'teleCard', 'rcCard', 'radioCard', 'ins-pits', 'ins-speeds', 'ins-standings', 'ins-results', 'weekendCard']], hidden: [] };
+const DEFAULT_NARROW_BETA = { cols: [['towerCard', 'mapCard', 'teleCard', 'rcCard', 'radioCard', 'ins-strategy', 'ins-battles', 'ins-trace', 'ins-positions',
+  'ins-pits', 'ins-pace', 'ins-h2h', 'ins-speeds', 'ins-standings', 'ins-results', 'weekendCard', 'insCard']], hidden: [] };
 const narrowMQ = window.matchMedia('(max-width: 980px)');
 let editing = false;
 let cardHeights = {}; // measured before arranging, when the cards are collapsed to title bars
-const layoutKey = () => (narrowMQ.matches ? 'layoutNarrow' : 'layoutWide');
+const layoutKey = () => (narrowMQ.matches ? 'layoutNarrow' : 'layoutWide') + (beta() ? 'Beta' : '');
 // Only one of the insights card and the per-view cards is in use at a time.
-const cardInUse = (id) => (id === 'insCard' ? insStyle !== 'cards' : id.startsWith('ins-') ? insStyle === 'cards' : true);
+const cardInUse = (id) => (id === 'insCard' ? insStyleNow() !== 'cards' : id.startsWith('ins-') ? insStyleNow() === 'cards' : true);
 
 // Saved per screen size as { n, byCols: { 2: layout, 3: layout, … } }: every column count keeps
 // its own arrangement, so going 2 → 3 → 2 brings the 2-column layout back as it was.
@@ -2925,7 +3023,7 @@ function getSaved() {
   const n = Array.isArray(saved.cols) ? saved.cols.length : narrowMQ.matches ? 1 : 2;
   return { n, byCols: { [n]: saved } };
 }
-const defaultLayout = () => clone(narrowMQ.matches ? DEFAULT_NARROW : DEFAULT_WIDE);
+const defaultLayout = () => clone(beta() ? (narrowMQ.matches ? DEFAULT_NARROW_BETA : DEFAULT_WIDE_BETA) : (narrowMQ.matches ? DEFAULT_NARROW : DEFAULT_WIDE));
 
 function getLayout(n) {
   const all = getSaved();
@@ -2990,7 +3088,12 @@ function applyLayout() {
     const hidden = L.hidden.includes(id);
     el.classList.toggle('user-hidden', hidden && !editing);
     el.classList.toggle('edit-hidden', hidden && editing);
+    el.classList.toggle('folded', beta() && folded.has(id) && !editing);
+    const fb = el.querySelector(':scope > .card-head > .fold-btn');
+    if (fb) fb.setAttribute('aria-expanded', String(!folded.has(id)));
   }));
+  layoutHidden = new Set(L.hidden);
+  sessionNoteKey = null;
   for (const b of document.querySelectorAll('#layoutCols [data-cols]')) {
     b.classList.toggle('on', Number(b.dataset.cols) === n);
     b.classList.toggle('saved', Boolean(getSaved().byCols[b.dataset.cols]));
@@ -3052,7 +3155,7 @@ function renderLayoutControls(L) {
     const i = col.indexOf(id);
     const hidden = L.hidden.includes(id);
     const b = (act, label, text, disabled) => `<button type="button" class="lay-btn" data-lay="${act}" data-card="${id}" aria-label="${esc(label)}" title="${esc(label)}"${disabled ? ' disabled' : ''}>${text}</button>`;
-    ctl.innerHTML = `<span class="lay-name">${INS_IDS.includes(id) ? '<span class="muted">Insights · </span>' : ''}${esc(CARDS[id])}${hidden ? ' <span class="lay-tag">Hidden</span>' : ''}${id === 'teleCard' ? ' <span class="muted">· live only</span>' : ''}</span>
+    ctl.innerHTML = `<span class="lay-name">${INS_IDS.includes(id) ? '<span class="muted">Insights · </span>' : ''}${esc(CARDS[id])}${hidden ? ' <span class="lay-tag">Hidden</span>' : ''}${id === 'teleCard' ? ' <span class="muted">· live only</span>' : ''}${beta() && WHEN_NOTE[INS.find((v) => `ins-${v.id}` === id)?.when] ? ` <span class="muted">· ${WHEN_NOTE[INS.find((v) => `ins-${v.id}` === id).when]}</span>` : ''}</span>
       <span class="lay-btns">
         ${b('up', `Move ${CARDS[id]} up`, '↑', i === 0)}
         ${b('down', `Move ${CARDS[id]} down`, '↓', i === col.length - 1)}
@@ -3111,6 +3214,60 @@ function setEditing(on) {
 $('layoutCols').innerHTML = Array.from({ length: MAX_COLS }, (_, i) =>
   `<button type="button" class="chip-btn" data-cols="${i + 1}" aria-label="${i + 1} column${i ? 's' : ''}">${i + 1}</button>`).join('');
 $('layoutCols').addEventListener('click', (e) => { const b = e.target.closest('[data-cols]'); if (b) setColumns(Number(b.dataset.cols)); });
+// Beta: a fold button on every card (folds it to its title bar), and the "how this works" panels.
+const FOLD_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5"><path d="m6 9 6 6 6-6"/></svg>';
+for (const id of Object.keys(CARDS)) {
+  const head = $(id).querySelector(':scope > .card-head');
+  if (!head) continue;
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'fold-btn';
+  b.dataset.fold = id;
+  b.title = 'Fold or unfold this card';
+  b.setAttribute('aria-label', `Fold ${CARDS[id]}`);
+  b.innerHTML = FOLD_SVG;
+  head.append(b);
+}
+$('grid').addEventListener('click', (e) => {
+  const fb = e.target.closest('[data-fold]');
+  if (fb) {
+    const id = fb.dataset.fold;
+    folded.has(id) ? folded.delete(id) : folded.add(id);
+    store.set('foldedCards', [...folded]);
+    applyLayout();
+    return;
+  }
+  const hb = e.target.closest('[data-help]');
+  if (hb) {
+    const id = hb.dataset.help;
+    const open = !helpOpen.has(id);
+    open ? helpOpen.add(id) : helpOpen.delete(id);
+    store.set('insHelpOpen', [...helpOpen]);
+    hb.classList.toggle('on', open);
+    hb.setAttribute('aria-expanded', String(open));
+    $(`ins-${id}`).querySelector('.ins-help').hidden = !open;
+  }
+});
+
+// Standard / Beta switch in the header.
+function renderViewBtn() {
+  const b = $('viewBtn');
+  b.setAttribute('aria-pressed', String(beta()));
+  b.classList.toggle('on', beta());
+  b.title = beta() ? 'You are on the Beta view. Tap to go back to Standard.' : 'Try the Beta view (remembered in this browser tab)';
+}
+$('viewBtn').addEventListener('click', () => {
+  if (editing) setEditing(false);
+  viewMode = beta() ? 'standard' : 'beta';
+  try { sessionStorage.setItem('f1live-view', viewMode); } catch {}
+  document.body.dataset.view = viewMode;
+  renderViewBtn();
+  insNavKey = '';
+  renderInsStyle();
+  applyLayout();
+  window.scrollTo({ top: 0 });
+});
+
 $('layoutBtn').addEventListener('click', () => setEditing(!editing));
 $('layoutDone').addEventListener('click', () => setEditing(false));
 $('layoutReset').addEventListener('click', () => {
@@ -3126,7 +3283,9 @@ $('grid').addEventListener('click', (e) => {
   if (b) { e.stopPropagation(); layoutAction(b.dataset.lay, b.dataset.card); }
 }, true);
 narrowMQ.addEventListener('change', () => { if (editing) for (const c of document.querySelectorAll('.lay-ctl')) c.remove(); applyLayout(); });
-document.body.dataset.ins = insStyle;
+document.body.dataset.ins = insStyleNow();
+document.body.dataset.view = viewMode;
+renderViewBtn();
 applyLayout();
 
 // ---------- loop ----------

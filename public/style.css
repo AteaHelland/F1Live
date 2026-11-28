@@ -806,3 +806,49 @@ body[data-ins="rail"] .ins-main { display: grid; grid-template-columns: 168px mi
   .ins-seg button { padding: 5px 10px; letter-spacing: .4px; }
   .lb-cols { display: none; } /* phones always show one column */
 }
+
+/* ---------- Standard / Beta view ---------- */
+.view-btn { display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--line); background: none; color: var(--muted); font-size: 12px; font-weight: 700; letter-spacing: 1.2px; text-transform: uppercase; cursor: pointer; }
+.view-btn:hover { color: var(--text); border-color: #3a424d; }
+.vb-dot { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid currentColor; }
+.view-btn.on { color: #fff; border-color: var(--red); background: rgba(225, 6, 0, .16); }
+.view-btn.on .vb-dot { background: var(--red); border-color: var(--red); box-shadow: 0 0 0 3px rgba(225, 6, 0, .25); }
+
+/* cards that don't apply to this session (Beta) */
+body:not(.editing) .session-off { display: none !important; }
+.session-note { display: flex; align-items: flex-start; gap: 10px; max-width: var(--grid-max, 1600px); margin: 12px auto 0; padding: 9px 14px; width: calc(100% - 2 * max(16px, env(safe-area-inset-left))); border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--muted); font-size: 14px; line-height: 1.4; }
+.session-note[hidden] { display: none; }
+.sn-i { flex: none; width: 18px; height: 18px; margin-top: 1px; border-radius: 50%; display: grid; place-items: center; background: var(--panel-2); border: 1px solid #3a424d; color: var(--text); font-size: 11px; font-weight: 700; font-style: italic; }
+.session-note + .grid { padding-top: 12px; }
+
+/* "how this works" (Beta) */
+.help-btn, .fold-btn { display: none; flex: none; width: 26px; height: 26px; border-radius: 50%; border: 1px solid var(--line); background: none; color: var(--muted); cursor: pointer; place-items: center; font-size: 14px; font-weight: 700; line-height: 1; padding: 0; }
+.help-btn:hover, .fold-btn:hover { color: var(--text); border-color: #3a424d; }
+.help-btn.on { color: var(--text); border-color: var(--red); background: rgba(225, 6, 0, .14); }
+body[data-view="beta"] .help-btn, body[data-view="beta"] .fold-btn { display: grid; }
+body[data-view="beta"] .card-head > h2 { margin-right: auto; }
+body[data-view="beta"] .card-head { justify-content: flex-start; }
+.ins-help { padding: 12px 16px 14px; background: #10131a; border-bottom: 1px solid var(--line); font-size: 14.5px; line-height: 1.5; color: #c9d0da; }
+body:not([data-view="beta"]) .ins-help { display: none !important; }
+.ins-help[hidden] { display: none; }
+.ins-help p { margin: 0 0 8px; }
+.ins-help p:last-child { margin-bottom: 0; }
+.ins-help ul { margin: 0 0 8px; padding-left: 18px; }
+.ins-help li { margin: 4px 0; }
+.ins-help b { color: var(--text); }
+.ins-help .muted { font-size: 13.5px; }
+
+/* fold to the title bar (Beta) */
+.fold-btn svg { transition: transform .15s; }
+.card.folded .fold-btn svg { transform: rotate(-90deg); }
+.card.folded > :not(.card-head):not(.lay-ctl) { display: none !important; }
+.card.folded > .card-head { border-bottom: 0; }
+
+.vb-short { display: none; }
+@media (max-width: 640px) {
+  /* phones: a round button like the icons next to it, so the session title keeps its room */
+  .view-btn { width: 36px; padding: 0; justify-content: center; font-size: 17px; letter-spacing: 0; text-transform: none; }
+  .view-btn .vb-dot, .view-btn .vb-long { display: none; }
+  .vb-short { display: inline; font-weight: 700; }
+  .session-note { font-size: 13px; padding: 8px 12px; }
+}
