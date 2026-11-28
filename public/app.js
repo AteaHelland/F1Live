@@ -3141,6 +3141,14 @@ function renderLayoutControls(L) {
     const i = col.indexOf(id);
     const hidden = L.hidden.includes(id);
     const b = (act, label, text, disabled) => `<button type="button" class="lay-btn" data-lay="${act}" data-card="${id}" aria-label="${esc(label)}" title="${esc(label)}"${disabled ? ' disabled' : ''}>${text}</button>`;
+    const name = `<span class="lay-name">${INS_IDS.includes(id) ? '<span class="muted">Insights · </span>' : ''}${esc(CARDS[id])}${hidden ? ' <span class="lay-tag">Hidden</span>' : ''}${id === 'teleCard' ? ' <span class="muted">· live only</span>' : ''}${beta() && WHEN_NOTE[INS.find((v) => `ins-${v.id}` === id)?.when] ? ` <span class="muted">· ${WHEN_NOTE[INS.find((v) => `ins-${v.id}` === id).when]}</span>` : ''}</span>`;
+    if (beta()) {
+      // Beta: drag the grip (or the bar, with a mouse) to move a card; the eye hides or shows it.
+      ctl.innerHTML = `<button type="button" class="lay-grip" data-grip="${id}" aria-label="Move ${esc(CARDS[id])}: drag, or use the arrow keys" title="Drag to move">${GRIP_SVG}</button>
+        ${name}
+        <button type="button" class="lay-eye${hidden ? ' off' : ''}" data-lay="hide" data-card="${id}" aria-pressed="${hidden}" aria-label="${hidden ? 'Show' : 'Hide'} ${esc(CARDS[id])}" title="${hidden ? 'Hidden · tap to show' : 'Shown · tap to hide'}">${hidden ? EYE_OFF_SVG : EYE_SVG}</button>`;
+      continue;
+    }
     ctl.innerHTML = `<span class="lay-name">${INS_IDS.includes(id) ? '<span class="muted">Insights · </span>' : ''}${esc(CARDS[id])}${hidden ? ' <span class="lay-tag">Hidden</span>' : ''}${id === 'teleCard' ? ' <span class="muted">· live only</span>' : ''}${beta() && WHEN_NOTE[INS.find((v) => `ins-${v.id}` === id)?.when] ? ` <span class="muted">· ${WHEN_NOTE[INS.find((v) => `ins-${v.id}` === id).when]}</span>` : ''}</span>
       <span class="lay-btns">
         ${b('up', `Move ${CARDS[id]} up`, '↑', i === 0)}
@@ -3186,6 +3194,101 @@ function renderLayoutHint() {
   $('layoutHint').textContent = `· ${narrowMQ.matches ? 'this screen size' : 'wide screens'} · ${n} column${n > 1 ? 's' : ''}`;
   $('layoutReset').title = `Reset the ${n}-column layout`;
 }
+const GRIP_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><circle cx="9" cy="6" r="1.7"/><circle cx="15" cy="6" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="18" r="1.7"/><circle cx="15" cy="18" r="1.7"/></svg>';
+const EYE_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const EYE_OFF_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.6 5.1A10 10 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-2.9 3.8M6.6 6.6C3.7 8.5 2 12 2 12s3.6 7 10 7c1.9 0 3.6-.6 5-1.5"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="m3 3 18 18"/></svg>';
+
+// ---- Beta: drag and drop while arranging ----
+// Pointer events rather than the browser's drag and drop, so a finger on an iPad works as
+// well as a mouse. Where the card will land is worked out from the cards on screen: the
+// nearest one decides the column, and above or below its middle decides the place.
+let drag = null;
+function dropTarget(x, y) {
+  const L = getLayout();
+  let best = null;
+  L.cols.forEach((col, ci) => col.filter((id) => cardInUse(id) && id !== drag.id).forEach((id, pos) => {
+    const r = $(id).getBoundingClientRect();
+    if (!r.width) return;
+    const dx = x < r.left ? r.left - x : x > r.right ? x - r.right : 0;
+    const dy = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+    const d = dx * 4 + dy; // being in the right column matters most
+    if (!best || d < best.d) best = { d, ci, pos: y > r.top + r.height / 2 ? pos + 1 : pos, r, after: y > r.top + r.height / 2 };
+  }));
+  // An empty column under the pointer takes the card at the top.
+  const colEls = [...$('grid').querySelectorAll(':scope > .col:not([hidden])')];
+  colEls.forEach((c, ci) => {
+    const r = c.getBoundingClientRect();
+    if (r.width && x >= r.left && x <= r.right && !L.cols[ci]?.some((id) => cardInUse(id) && id !== drag.id)) {
+      best = { d: 0, ci, pos: 0, r: { left: r.left, width: r.width, top: r.top + 8, bottom: r.top + 8, height: 0 }, after: false, empty: true };
+    }
+  });
+  return best;
+}
+function dragMove(e) {
+  if (!drag || e.pointerId !== drag.pointerId) return;
+  if (!drag.active) {
+    if (Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < 5) return;
+    drag.active = true;
+    drag.card.classList.add('dragging');
+    drag.ghost = Object.assign(document.createElement('div'), { className: 'drag-ghost', textContent: CARDS[drag.id] });
+    drag.line = Object.assign(document.createElement('div'), { className: 'drop-line' });
+    document.body.append(drag.ghost, drag.line);
+    document.body.classList.add('drag-on');
+  }
+  e.preventDefault();
+  drag.ghost.style.transform = `translate(${e.clientX + 12}px, ${e.clientY - 18}px)`;
+  const t = dropTarget(e.clientX, e.clientY);
+  drag.target = t;
+  if (t) {
+    const yLine = t.empty ? t.r.top : t.after ? t.r.bottom + 8 : t.r.top - 8;
+    Object.assign(drag.line.style, { left: `${t.r.left}px`, width: `${t.r.width}px`, top: `${yLine - 2}px`, display: 'block' });
+  } else drag.line.style.display = 'none';
+  // Scroll when dragging near the top or bottom of the screen.
+  const edge = 70;
+  if (e.clientY < edge) window.scrollBy(0, -Math.ceil((edge - e.clientY) / 4));
+  else if (e.clientY > innerHeight - edge) window.scrollBy(0, Math.ceil((e.clientY - innerHeight + edge) / 4));
+}
+function dragEnd(e, cancel) {
+  if (!drag || (e && e.pointerId !== drag.pointerId)) return;
+  const d = drag;
+  drag = null;
+  d.card.classList.remove('dragging');
+  d.ghost?.remove();
+  d.line?.remove();
+  document.body.classList.remove('drag-on');
+  if (cancel || !d.active || !d.target) return;
+  const L = getLayout();
+  const from = L.cols.find((c) => c.includes(d.id));
+  from.splice(from.indexOf(d.id), 1);
+  insertAtVisible(L.cols[d.target.ci], d.id, d.target.pos);
+  saveLayout(L);
+}
+$('grid').addEventListener('pointerdown', (e) => {
+  if (!editing || !beta() || drag || e.button > 0) return;
+  const grip = e.target.closest('.lay-grip');
+  // With a mouse the whole bar can be dragged; on touch only the grip, so the page still scrolls.
+  const bar = e.pointerType === 'mouse' && !e.target.closest('button') && e.target.closest('.lay-ctl');
+  if (!grip && !bar) return;
+  const card = (grip || bar).closest('.card');
+  drag = { id: card.id, card, pointerId: e.pointerId, x0: e.clientX, y0: e.clientY, active: false };
+  e.preventDefault();
+  try { (grip || bar).setPointerCapture(e.pointerId); } catch {}
+});
+document.addEventListener('pointermove', dragMove, { passive: false });
+document.addEventListener('pointerup', (e) => dragEnd(e, false));
+document.addEventListener('pointercancel', (e) => dragEnd(e, true));
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && drag) dragEnd(null, true); });
+// Arrow keys on a focused grip move the card too.
+$('grid').addEventListener('keydown', (e) => {
+  const grip = e.target.closest('.lay-grip');
+  const act = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' }[e.key];
+  if (!grip || !act) return;
+  e.preventDefault();
+  const id = grip.dataset.grip;
+  layoutAction(act, id);
+  $(id).querySelector('.lay-grip')?.focus();
+});
+
 function setEditing(on) {
   if (on) cardHeights = Object.fromEntries(Object.keys(CARDS).map((id) => [id, $(id).offsetHeight]));
   editing = on;
