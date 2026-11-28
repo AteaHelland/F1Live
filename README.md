@@ -259,6 +259,7 @@ Set these under `environment:` in `docker-compose.yml`, then run `sudo docker co
 | `BUFFER_SECONDS` | `150` | How much recent data the server keeps, which caps the broadcast delay |
 | `F1LIVE_SECRET` | – | Required to change or remove the token; set it in `.env` (see above) |
 | `F1TV_TOKEN` | – | A token to start with (one saved through settings takes priority) |
+| `F1TV_RENEW` | `1` | `0` turns off renewing the token from the F1 session inside it |
 | `RECORD_WEEKENDS` | `3` | Race weekends whose sessions keep their replay recording (`0` = all) |
 | `RECORD` | `1` | `0` turns recording for replay off |
 | `RECORD_LEAD` | `3` | Minutes before a session's scheduled start that recording and replays begin |
@@ -279,6 +280,21 @@ reload the page in your browser.
 ## Monitoring (optional)
 
 - Health check: `http://<server-ip>:3080/healthz`, for Uptime Kuma, Homepage or similar
+- Token check: `http://<server-ip>:3080/api/token/health` answers 503 when the F1 TV token needs
+  you (none saved, expired, or under a day left and it can't renew itself), so an Uptime Kuma
+  monitor on it reminds you before a race weekend
+
+### Keeping the F1 TV token fresh
+
+A token from formula1.com lasts about 4 days, but it carries the F1 account session it came from
+(180 days in Nov 2026). A day before the token runs out, the dashboard asks F1's account API for a
+new one from that session, the way formula1.com does while you browse; no password or browser
+needed. So after pasting a token once, it keeps itself fresh until that F1 sign-in ends, and
+⚙ settings shows when that is. **Renew now** in ⚙ tries it straight away.
+
+This uses an unpublished F1 API (the same one the F1 Sensor Home Assistant integration uses), so
+it may stop working. If F1 refuses it, renewal stops until you paste a new token, and the token
+check above turns red.
 - The auto sign-in container has its own status check, described in `login/README.md`
 
 ## Probe: what else does F1 send?

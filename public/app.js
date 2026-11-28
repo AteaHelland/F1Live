@@ -2696,11 +2696,26 @@ function renderSettings() {
   else if (!t?.present) { el.textContent = 'Not set'; el.className = 'warn'; }
   else if (t.expires && new Date(t.expires) < new Date()) { el.textContent = `Expired ${fmtDay.format(new Date(t.expires))}`; el.className = 'bad'; }
   else {
-    const parts = [t.source === 'auto' ? 'Gathered automatically from formula1.com' : 'Pasted manually'];
-    if (t.source === 'auto' && t.savedAt) parts.push(`renewed ${fmtDay.format(new Date(t.savedAt))}`);
+    const parts = [{ auto: 'Gathered automatically from formula1.com', renewed: 'Renewed automatically' }[t.source] || 'Pasted manually'];
+    if ((t.source === 'auto' || t.source === 'renewed') && t.savedAt) parts.push(`renewed ${fmtDay.format(new Date(t.savedAt))}`);
     if (t.expires) parts.push(`valid until ${fmtDay.format(new Date(t.expires))}`);
     el.textContent = parts.join(' · ');
     el.className = 'ok';
+  }
+  // Renewal from the F1 session inside the token (server: lib/renew.js).
+  const r = t?.present ? t.renewal : null;
+  const rn = $('tokenRenew');
+  $('tokenRenewBtn').hidden = !r?.possible;
+  rn.hidden = !r;
+  if (r) {
+    const until = r.sessionExpires ? fmtDay.format(new Date(r.sessionExpires)) : null;
+    const lines = [];
+    if (r.possible) lines.push(`Renews itself a day before it runs out${until ? `, until your F1 sign-in ends ${until}` : ''}.`);
+    else if (r.state === 'stopped') lines.push('Automatic renewal stopped: paste a new token.');
+    else if (!r.sessionExpires && r.state === 'idle') lines.push("This token can't renew itself (no F1 session in it).");
+    if (r.lastResult) lines.push(`Last try${r.lastAttempt ? ` ${fmtDay.format(new Date(r.lastAttempt))}` : ''}: ${r.lastResult}.`);
+    rn.textContent = lines.join(' ');
+    rn.className = `hint${r.state === 'stopped' ? ' bad' : ''}`;
   }
   const l = status?.live || {};
   const ago = l.lastMessageAt ? `${Math.round((Date.now() + offset - l.lastMessageAt) / 1000)}s ago` : 'never';
@@ -2897,10 +2912,10 @@ $('gapToggle').addEventListener('click', () => {
 });
 // Token changes may need the server's shared secret (F1LIVE_SECRET). Asked for once, then kept in this browser.
 function savedSecret() { try { return localStorage.getItem('f1live-secret') || ''; } catch { return ''; } }
-async function tokenFetch(opts) {
+async function tokenFetch(opts, url = 'api/token') {
   for (let attempt = 0; attempt < 2; attempt++) {
     const secret = savedSecret();
-    const res = await fetch('api/token', { ...opts, headers: { ...(opts.headers || {}), ...(secret ? { 'X-F1Live-Secret': secret } : {}) } });
+    const res = await fetch(url, { ...opts, headers: { ...(opts.headers || {}), ...(secret ? { 'X-F1Live-Secret': secret } : {}) } });
     if (res.status !== 401 || attempt) return res;
     const typed = prompt('This dashboard needs its secret to change the token:');
     if (!typed) return res;
@@ -2917,6 +2932,17 @@ $('tokenSave').addEventListener('click', async () => {
     status = j;
     $('tokenInput').value = '';
     msg.textContent = 'Saved — reconnecting to the feed.';
+    renderSettings();
+  } catch (e) { msg.textContent = e.message; }
+});
+$('tokenRenewBtn').addEventListener('click', async () => {
+  const msg = $('tokenMsg');
+  msg.textContent = 'Asking F1 for a new token…';
+  try {
+    const res = await tokenFetch({ method: 'POST' }, 'api/token/renew');
+    const j = await res.json();
+    if (j.status) status = j.status;
+    msg.textContent = j.result || j.error || `HTTP ${res.status}`;
     renderSettings();
   } catch (e) { msg.textContent = e.message; }
 });

@@ -10,6 +10,7 @@ import { Schedule, inLiveWindow } from './lib/schedule.js';
 import { DemoClient, demoCircuit, demoSchedule, demoStandings, demoRadioWav } from './lib/demo.js';
 import { applyItem, clone, sessionKey } from './public/merge.js';
 import { extractToken } from './lib/token.js';
+import { Renewer, RENEW_URL } from './lib/renew.js';
 import { History } from './lib/history.js';
 import { Jolpica } from './lib/jolpica.js';
 import { buildIcs } from './lib/ics.js';
@@ -61,7 +62,49 @@ try { tokenMeta = JSON.parse(await fs.readFile(META_FILE, 'utf8')); } catch {}
 
 function tokenInfo() {
   const i = tokenInfoRaw();
-  return i.present ? { ...i, source: tokenMeta.source || null, savedAt: tokenMeta.savedAt || null } : i;
+  return i.present ? { ...i, source: tokenMeta.source || null, savedAt: tokenMeta.savedAt || null, renewal: renewer?.info() || null } : i;
+}
+
+// Store a new token, tell the live connection, and remember where it came from
+// (manual = pasted, auto = the f1tv-login container, renewed = renewed from its F1 session).
+async function saveToken(t, source) {
+  token = t;
+  await fs.writeFile(TOKEN_FILE, t, { mode: 0o600 });
+  tokenMeta = { source, savedAt: new Date().toISOString() };
+  await fs.writeFile(META_FILE, JSON.stringify(tokenMeta));
+  live.restart();
+  log(`F1 TV token updated (${{ auto: 'automatic sign-in', renewed: 'renewed from the F1 session', manual: 'pasted' }[source] || source})`);
+}
+
+// Renew the token from the F1 session inside it, a day before it runs out (see lib/renew.js).
+// F1TV_RENEW=0 turns this off.
+const renewer = DEMO || process.env.F1TV_RENEW === '0' ? null : new Renewer({
+  getToken: () => token,
+  saveToken: (t) => saveToken(t, 'renewed'),
+  log,
+  url: process.env.F1TV_RENEW_URL || RENEW_URL,
+  userAgent: `f1live/${BUILD} (self-hosted dashboard)`,
+});
+if (renewer) {
+  setTimeout(() => renewer.tick(), 10e3);
+  setInterval(() => renewer.tick(), 10 * 60e3);
+}
+
+// For Uptime Kuma: 200 while the token is fine or can still renew itself in time, 503 when
+// someone needs to paste a new one (so you hear about it before a race weekend, not after).
+function tokenHealth() {
+  const i = tokenInfoRaw();
+  const left = i.expires ? (Date.parse(i.expires) - Date.now()) / 3.6e6 : null;
+  const r = renewer?.info();
+  let ok, reason;
+  if (!i.present) [ok, reason] = [false, 'no F1 TV token saved'];
+  else if (left == null) [ok, reason] = [true, 'token has no expiry'];
+  else if (left <= 0) [ok, reason] = [false, `token ran out ${i.expires}`];
+  else if (left > 24) [ok, reason] = [true, `token valid for ${Math.round(left)} h`];
+  else if (r?.possible && left > 6) [ok, reason] = [true, `token valid for ${Math.round(left)} h; renewing from the F1 session`];
+  else if (r?.possible) [ok, reason] = [false, `token runs out in ${Math.round(left)} h; still trying to renew it (${r.lastResult || 'not tried yet'})`];
+  else [ok, reason] = [false, `token runs out in ${Math.round(left)} h and can't renew itself${r?.lastResult ? ` (${r.lastResult})` : ''}`];
+  return { ok, reason, expires: i.expires || null, renewal: r || null };
 }
 
 function tokenInfoRaw() {
@@ -292,6 +335,7 @@ const server = http.createServer(async (req, res) => {
   try {
     if (url.pathname === '/healthz') return json(res, 200, { ok: true, live: live.info().status });
     if (url.pathname === '/api/status') return json(res, 200, statusView());
+    if (url.pathname === '/api/token/health') { const h = tokenHealth(); return json(res, h.ok ? 200 : 503, h); }
     if (url.pathname === '/api/schedule') return json(res, 200, DEMO ? demoSchedule() : schedule.view());
     if (url.pathname === '/api/state') return json(res, 200, latest);
     if (url.pathname === '/api/sessions') return json(res, 200, await archive.list());
@@ -374,22 +418,25 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/token' && (req.method === 'POST' || req.method === 'DELETE') && !authorized(req)) {
       return json(res, 401, { error: 'Wrong or missing secret.', needSecret: true });
     }
+    if (url.pathname === '/api/token/renew' && req.method === 'POST') {
+      if (!authorized(req)) return json(res, 401, { error: 'Wrong or missing secret.', needSecret: true });
+      if (!renewer) return json(res, 400, { error: DEMO ? 'Not in demo mode.' : 'Renewal is off (F1TV_RENEW=0).' });
+      const r = await renewer.renew({ force: true, reason: 'renew now' });
+      return json(res, r.ok ? 200 : 502, { ...r, status: statusView() });
+    }
     if (url.pathname === '/api/token' && req.method === 'POST') {
       const body = await readBody(req);
       let input = body, source = 'manual';
       try { const j = JSON.parse(body); input = j.token ?? body; if (j.source === 'auto') source = 'auto'; } catch {}
       const t = extractToken(input);
       if (!t) return json(res, 400, { error: "Couldn't find a token in that. Paste the login-session cookie value or the subscriptionToken." });
-      token = t;
-      await fs.writeFile(TOKEN_FILE, t, { mode: 0o600 });
-      tokenMeta = { source, savedAt: new Date().toISOString() };
-      await fs.writeFile(META_FILE, JSON.stringify(tokenMeta));
-      live.restart();
-      log(`F1 TV token updated (${source === 'auto' ? 'automatic sign-in' : 'pasted'})`);
+      await saveToken(t, source);
+      renewer?.tokenChanged();
       return json(res, 200, statusView());
     }
     if (url.pathname === '/api/token' && req.method === 'DELETE') {
       token = null;
+      renewer?.tokenChanged();
       await fs.rm(TOKEN_FILE, { force: true });
       tokenMeta = {};
       await fs.rm(META_FILE, { force: true });
