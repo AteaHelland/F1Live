@@ -1669,9 +1669,8 @@ const INS_HELP = {
   h2h: `<p>Two drivers side by side. Pick them with the drop-downs; it starts with your favourite and the car next to them.</p>
 <ul><li><b>The table</b> compares position, best and last lap, the average of their last five laps, current tyre and number of stops.</li>
 <li><b>Sectors</b> show where on the lap one driver is quicker: a driver strong in one sector but losing in another often has a different setup.</li>
-<li><b>Lap times</b> (lower is faster) shows how their pace developed. Out-laps, in-laps and safety car laps are left out so the lines stay readable.</li>
-<li><b>Gap between them</b> shows whether one is catching the other, lap by lap.</li></ul>
-<p class="muted">Teammates are the fairest comparison: same car, so the difference is mostly the driver (and strategy). The charts fill in while the dashboard runs on the server.</p>`,
+<li><b>Gap between them</b> (races and sprints) shows whether one is catching the other, lap by lap.</li></ul>
+<p class="muted">Teammates are the fairest comparison: same car, so the difference is mostly the driver (and strategy). The gap chart fills in while the dashboard runs on the server.</p>`,
   standings: `<p>The championship tables: drivers, teams, and teammate head-to-heads.</p>
 <ul><li><b>Live column</b> (during a race or sprint) shows the points each driver would get if the race finished in the current order, and how that would move the table.</li>
 <li><b>Title fight</b> works out who can still mathematically win, given the points left this season.</li>
@@ -2469,8 +2468,6 @@ function renderH2H() {
   const opts = (sel) => order.map(([n, l], i) => `<option value="${esc(tlaOf(n))}"${n === sel ? ' selected' : ''}>P${esc(isPracticeView() ? i + 1 : l.Position || '')} ${esc(tlaOf(n))}</option>`).join('');
   const tools = `<div class="h2h-pick"><select class="sel" data-h2h="a" aria-label="First driver">${opts(a)}</select><span class="muted">vs</span><select class="sel" data-h2h="b" aria-label="Second driver">${opts(b)}</select></div>`;
 
-  const sameTeam = DL()[a]?.TeamName && DL()[a]?.TeamName === DL()[b]?.TeamName;
-  const colA = colorOf(a), colB = colorOf(b);
   const byLap = (n) => {
     const m = {};
     for (const e of laps) if (e.n === n) m[e.lap] = e;
@@ -2529,43 +2526,22 @@ function renderH2H() {
   const statTable = `<table class="tbl h2h-tbl"><thead><tr><th></th><th>${head(a)}</th><th>${head(b)}</th></tr></thead>
     <tbody>${rowsH.map(([k, x, y]) => `<tr><td class="muted">${k}</td><td>${x}</td><td>${y}</td></tr>`).join('')}</tbody></table>`;
 
-  // Lap times chart: push laps only, scaled from the fastest lap of the two.
-  const all = [...ta, ...tb];
+  // Gap between the two, lap by lap (races and sprints).
   let charts = '';
-  const ref = fastest(all);
-  const pa = pushLaps(ta, ref), pb = pushLaps(tb, ref);
-  if (pa.length || pb.length) {
-    const shown = [...pa, ...pb];
-    const hidden = all.length - shown.length;
-    const yMin = Math.min(...shown.map(([, t]) => t)) - 0.15;
-    const yMax = Math.max(...shown.map(([, t]) => t)) + 0.15;
-    const maxLap = Math.max(...all.map(([l]) => l), race ? Number(state.LapCount?.TotalLaps) || 0 : 0);
-    const series = [
-      { label: tlaOf(a), color: colA, dashed: false, points: pa, all: ta },
-      { label: tlaOf(b), color: colB, dashed: sameTeam, points: pb, all: tb },
-    ];
-    const lt = lapChart(series, { id: 'h2hTimes', width, height: width < 520 ? 190 : 230, maxLap, yMin, yMax, yFmt: (v) => `${Math.floor(v / 60)}:${(v % 60).toFixed(1).padStart(4, '0')}`, label: 'Lap times' });
-    chartReg.h2hTimes = { scale: lt.scale, tip: (lap) => `<b>Lap ${lap}</b>${series.map((x) => {
-      const t = x.all.find((p) => p[0] === lap)?.[1];
-      const slow = t != null && !x.points.some((p) => p[0] === lap);
-      return `<div class="tip-row"><span class="tip-sw${x.dashed ? ' dashed' : ''}" style="border-color:${esc(x.color)}"></span>${esc(x.label)}<span>${fmt(t)}${slow ? ' (slow lap)' : ''}</span></div>`;
-    }).join('')}` };
-    const legend = `<div class="legend">${series.map((x) => `<span class="lg"><span class="lg-line${x.dashed ? ' dashed' : ''}" style="border-color:${esc(x.color)}"></span>${esc(x.label)}</span>`).join('')}</div>`;
-    charts += `<h3 class="sub-h">Lap times</h3>${legend}<div class="trace-wrap">${lt.svg}</div><p class="hint chart-note">Lower is faster. Push laps only: within 7% of the fastest lap.${hidden ? ` ${hidden} slower lap${hidden === 1 ? '' : 's'} (out-laps, in-laps, pit stops, safety car) left out; hover a lap to see its time.` : ''}</p>`;
-
-    if (race) {
-      const gaps = Object.keys(LA).map(Number).filter((l) => LB[l] && LA[l].gap != null && LB[l].gap != null)
-        .sort((x, y) => x - y).map((l) => [l, LB[l].gap - LA[l].gap]);
-      if (gaps.length) {
-        const vals = gaps.map(([, g]) => g);
-        const m = Math.max(1, ...vals.map(Math.abs));
-        const gc = lapChart([{ label: 'Gap', color: 'var(--text)', points: gaps }], { id: 'h2hGap', width, height: width < 520 ? 160 : 190, maxLap, yMin: Math.min(0, ...vals) - 0.3, yMax: Math.max(0, ...vals) + 0.3, yFmt: (v) => (Math.abs(v) < 1e-9 ? '0' : `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(m < 5 ? 1 : 0)}`), zero: true, label: 'Gap between the two drivers' });
-        chartReg.h2hGap = { scale: gc.scale, tip: (lap) => { const g = gaps.find((p) => p[0] === lap)?.[1]; return `<b>Lap ${lap}</b><div>${g == null ? '<span class="muted">No data</span>' : `${esc(g >= 0 ? tlaOf(a) : tlaOf(b))} ahead by ${Math.abs(g).toFixed(1)} s`}</div>`; } };
-        charts += `<h3 class="sub-h">Gap between them <span class="muted">· above 0: ${esc(tlaOf(a))} ahead, below: ${esc(tlaOf(b))} ahead</span></h3><div class="trace-wrap">${gc.svg}</div>`;
-      }
+  if (race) {
+    const all = [...ta, ...tb];
+    const maxLap = Math.max(...all.map(([l]) => l), Number(state.LapCount?.TotalLaps) || 0, 2);
+    const gaps = Object.keys(LA).map(Number).filter((l) => LB[l] && LA[l].gap != null && LB[l].gap != null)
+      .sort((x, y) => x - y).map((l) => [l, LB[l].gap - LA[l].gap]);
+    if (gaps.length) {
+      const vals = gaps.map(([, g]) => g);
+      const m = Math.max(1, ...vals.map(Math.abs));
+      const gc = lapChart([{ label: 'Gap', color: 'var(--text)', points: gaps }], { id: 'h2hGap', width, height: width < 520 ? 160 : 190, maxLap, yMin: Math.min(0, ...vals) - 0.3, yMax: Math.max(0, ...vals) + 0.3, yFmt: (v) => (Math.abs(v) < 1e-9 ? '0' : `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(m < 5 ? 1 : 0)}`), zero: true, label: 'Gap between the two drivers' });
+      chartReg.h2hGap = { scale: gc.scale, tip: (lap) => { const g = gaps.find((p) => p[0] === lap)?.[1]; return `<b>Lap ${lap}</b><div>${g == null ? '<span class="muted">No data</span>' : `${esc(g >= 0 ? tlaOf(a) : tlaOf(b))} ahead by ${Math.abs(g).toFixed(1)} s`}</div>`; } };
+      charts = `<h3 class="sub-h">Gap between them <span class="muted">· above 0: ${esc(tlaOf(a))} ahead, below: ${esc(tlaOf(b))} ahead</span></h3><div class="trace-wrap">${gc.svg}</div>`;
+    } else {
+      charts = '<p class="hint chart-note">The gap chart fills in lap by lap while the page is open on the server.</p>';
     }
-  } else {
-    charts = '<p class="hint chart-note">Charts fill in lap by lap while the page is open on the server.</p>';
   }
   setBody(key, tools, `<div class="h2h-head">${headline}</div>${statTable}${sectorCompare(a, b, secLaps, q, race)}${charts}`);
 }
