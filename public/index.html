@@ -29,7 +29,7 @@
     </div>
     <div class="top-mid" id="nextInfo" aria-live="polite"></div>
     <div class="top-right">
-      <span id="liveChip" class="chip">Offline</span>
+      <button type="button" id="liveChip" class="chip" title="Sync with TV">Offline</button>
       <button type="button" id="viewBtn" class="view-btn" aria-pressed="false" aria-label="Beta view"><span class="vb-dot"></span><span class="vb-long">Beta</span><span class="vb-short" aria-hidden="true">β</span></button>
       <button id="sessionsBtn" class="icon-btn" aria-label="Saved sessions" title="Saved sessions">
         <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
@@ -172,6 +172,26 @@
     </form>
   </dialog>
 
+  <dialog id="syncDlg" class="settings">
+    <form method="dialog" class="settings-inner">
+      <div class="card-head set-head"><h2>Sync with TV</h2><button class="icon-btn" value="close" aria-label="Close">✕</button></div>
+      <div class="field">
+        <button type="button" id="syncTap" class="btn primary sync-tap">Tap now</button>
+        <span class="hint" id="syncHint"></span>
+        <div id="syncAsk"></div>
+      </div>
+      <div class="field">
+        <span class="field-label">Broadcast delay <b id="syncDelayVal">0 s</b></span>
+        <div class="stepper sync-steps">
+          <button type="button" class="btn step" data-delay-step="-0.5" aria-label="Half a second less">−</button>
+          <span class="sync-now" id="syncNow"></span>
+          <button type="button" class="btn step" data-delay-step="0.5" aria-label="Half a second more">+</button>
+        </div>
+        <span class="hint">− shows things sooner, + later. Pausing or rewinding the stream changes the delay; sync again when it does.</span>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="settings" class="settings wide">
     <form method="dialog" class="settings-inner">
       <div class="card-head set-head"><h2>Settings</h2><button class="icon-btn" value="close" aria-label="Close">✕</button></div>
@@ -182,11 +202,12 @@
           <div class="field">
             <span class="field-label">Broadcast delay <b id="delayVal">0 s</b></span>
             <div class="stepper">
-              <button type="button" class="btn step" data-delay-step="-1" aria-label="One second less">−</button>
-              <input type="range" id="delay" min="0" max="120" step="1" value="0" aria-label="Broadcast delay in seconds">
-              <button type="button" class="btn step" data-delay-step="1" aria-label="One second more">+</button>
+              <button type="button" class="btn step" data-delay-step="-0.5" aria-label="Half a second less">−</button>
+              <input type="range" id="delay" min="0" max="120" step="0.1" value="0" aria-label="Broadcast delay in seconds">
+              <button type="button" class="btn step" data-delay-step="0.5" aria-label="Half a second more">+</button>
             </div>
-            <span class="hint">Holds the data back so the page matches your stream. Watch for a sector or flag change on screen, then nudge with − and + until the page agrees. F1 TV is often 20–45 s behind.</span>
+            <button type="button" class="btn sync-open" data-open-sync>Sync with TV…</button>
+            <span class="hint">Holds the data back so the page matches your stream (F1 TV is often 20–45 s behind). Sync with TV measures it: tap when the clock or lap counter changes on TV. Or nudge with − and + (half a second a tap). Set per device; tap the Live label at the top to sync again mid-session.</span>
           </div>
 
           <label class="field">

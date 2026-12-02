@@ -42,7 +42,7 @@ The replay bar on its own: ![Replay markers](docs/screenshots/14-replay-markers.
 | Beta: every insight its own card | Beta in qualifying: race-only cards step aside (Strategy folded) |
 | ![How this works](docs/screenshots/23-beta-help.png) | ![Dragging a card in Beta](docs/screenshots/24-beta-arrange.png) |
 | Beta: "how this works" on each insight card | Beta arranging: drag and drop, eye to hide |
-| ![Phone: Beta view](docs/screenshots/25-phone-beta.png) | |
+| ![Phone: Beta view](docs/screenshots/25-phone-beta.png) | ![Sync with TV](docs/screenshots/26-sync.png) |
 | On a phone: Beta in qualifying | |
 
 ## What it shows
@@ -112,9 +112,11 @@ The replay bar on its own: ![Replay markers](docs/screenshots/14-replay-markers.
 - Units: °C or °F, and km/h or mph (wind in m/s or mph), set in ⚙ settings per browser
 - Keep screen awake on phones and tablets: off, during sessions or always (⚙ settings). Needs
   the https:// address, since browsers only allow it on secure pages
-- A broadcast-delay slider with − and + buttons (one second a tap) so the page matches your
-  stream (TV and streaming usually run
-  20–45 seconds behind the live data)
+- A broadcast delay so the page matches your stream (TV and streaming usually run 20–45 seconds
+  behind the live data). **Sync with TV** measures it: tap the moment the session clock ticks
+  (practice and qualifying) or the lap counter goes up (races) on TV, and the page works out the
+  delay to within a few tenths of a second. Or nudge it with − and + (half a second a tap). Tap
+  the Live label at the top to sync again mid-session; changes apply at once, per device
 
 The dashboard only connects to F1's feed from 45 minutes before a session until about 90
 minutes after it.

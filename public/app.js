@@ -1,4 +1,4 @@
-import { applyItem, clone, list, sessionKey, stintRanges } from './merge.js';
+import { applyItem, clone, deepMerge, list, sessionKey, stintRanges } from './merge.js';
 import { titleFight, RACE_PTS, SPRINT_PTS } from './title.js';
 import { strategyChart, raceTrace, positionChart, sparkline, teleTrace, lapChart, COMPOUND_LETTER } from './charts.js';
 
@@ -17,7 +17,10 @@ const fmtDay = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeri
 let state = {};
 let queue = [];
 let offset = 0; // server clock minus browser clock
-let delay = store.get('delay', 0);
+let delay = store.get('delay', 0); // seconds, to a tenth
+// A copy of the server's delay buffer (state at its start plus every change since), so a new
+// delay applies at once without reconnecting.
+let buf = { base: {}, items: [] };
 let gapMode = store.get('gapMode', 'int');
 let status = null;
 // The page's own version (filled in by the server). When the server reports another one,
@@ -86,6 +89,7 @@ function connect() {
     offset = d.serverNow - Date.now();
     state = clone(d.base) || {};
     queue = d.items || [];
+    buf = { base: clone(d.base) || {}, items: queue.slice() };
     hist = d.history || [];
     teleBuf.clear();
     status = d.status;
@@ -93,7 +97,7 @@ function connect() {
     drain();
     dirty = true;
   });
-  es.onmessage = (e) => queue.push(JSON.parse(e.data));
+  es.onmessage = (e) => { const item = JSON.parse(e.data); queue.push(item); buf.items.push(item); };
   es.addEventListener('hist', (e) => { hist.push(JSON.parse(e.data)); if (hist.length > 8000) hist.splice(0, hist.length - 8000); });
   es.addEventListener('status', (e) => { status = JSON.parse(e.data); checkBuild(); dirty = true; });
   es.onerror = () => {
@@ -113,6 +117,19 @@ function drain() {
     n++;
   }
   if (n) dirty = true;
+  if (!viewing) {
+    const cut = Date.now() + offset - (status?.bufferSeconds || 150) * 1000;
+    while (buf.items.length && buf.items[0].t < cut) buf.base = applyItem(buf.base, buf.items.shift());
+  }
+}
+// Show the live feed at the current delay: rebuilt from the buffer, no reconnect.
+function applyDelay() {
+  if (viewing) return; // a saved session; the live feed picks the delay up on the way back
+  state = clone(buf.base) || {};
+  queue = buf.items.slice();
+  teleBuf.clear();
+  drain();
+  dirty = true;
 }
 
 // ---------- front page ----------
@@ -799,7 +816,7 @@ function renderHeader() {
   if (viewing) chip.textContent = !replay || replay.atEnd ? 'Saved session' : replay.playing ? `Replay ${replay.speed}×` : 'Replay paused';
   else if (live) {
     chip.classList.add('live');
-    chip.textContent = status?.demo ? 'Demo' : delay ? `Live −${delay}s` : 'Live';
+    chip.textContent = status?.demo ? 'Demo' : delay ? `Live −${fmtDelay(delay).replace(' ', '')}` : 'Live';
   } else if (ls === 'connected') chip.textContent = 'Connected';
   else if (ls === 'connecting' || ls === 'reconnecting' || ls === 'disconnected') chip.textContent = 'Connecting';
   else chip.textContent = 'Standby';
@@ -2651,10 +2668,174 @@ for (const body of document.querySelectorAll('.ins-body')) {
   body.addEventListener('pointerdown', (ev) => { if (ev.pointerType !== 'mouse' && ev.target.closest('svg[data-chart]')) chartHover(ev); });
 }
 
+// ---------- broadcast delay and sync with TV ----------
+function fmtDelay(d) { return `${Number.isInteger(d) ? d : d.toFixed(1)} s`; }
+function setDelay(v) {
+  delay = Math.min(120, Math.max(0, Math.round(v * 10) / 10));
+  store.set('delay', delay);
+  renderDelay();
+  applyDelay();
+}
+function renderDelay() {
+  $('delay').value = delay;
+  $('delayVal').textContent = fmtDelay(delay);
+  $('syncDelayVal').textContent = fmtDelay(delay);
+}
+
+// Sync: tap the moment something changes on TV, then say what it showed. The feed knows when
+// that happened, so the delay is the time since. Practice and qualifying use the session clock
+// (the tap catches the tick, so a whole-second clock still gives a tenth-of-a-second answer);
+// races use the lap counter going up as the leader crosses the line.
+let syncTap = null; // { w: server time of the tap, mode, value?, laps?, done?, error? }
+const toSecs = (hms) => String(hms || '').split(':').map(Number).reduce((a, x) => a * 60 + x, 0);
+function fmtClock(secs) {
+  const h = Math.floor(secs / 3600), m = Math.floor((secs % 3600) / 60), s = secs % 60;
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+}
+function parseClock(text) {
+  const t = String(text).trim();
+  if (!/^\d{1,2}(:\d{1,2}){0,2}$/.test(t)) return null;
+  if (t.split(':').slice(1).some((x) => Number(x) > 59)) return null;
+  return toSecs(t);
+}
+function syncMode() {
+  if (viewing || !hasSession() || (status?.live?.status !== 'connected' && !status?.demo)) return null;
+  if (sessionType() === 'Race') return 'lap';
+  return state.ExtrapolatedClock?.Extrapolating ? 'clock' : 'stopped';
+}
+// The session clock as F1 sent it over the buffer: [{ t (arrival), secs, utc, running }].
+function clockRecords() {
+  const out = [];
+  let c = clone(buf.base.ExtrapolatedClock) || null;
+  const add = (t) => { if (c?.Remaining && c.Utc) out.push({ t, secs: toSecs(c.Remaining), utc: parseUtc(c.Utc).getTime(), running: Boolean(c.Extrapolating) }); };
+  add(-Infinity);
+  for (const it of buf.items) {
+    if (it.kind === 'snap') { c = clone(it.data?.ExtrapolatedClock) || null; add(it.t); }
+    else if (it.topic === 'ExtrapolatedClock') { c = deepMerge(clone(c) || {}, it.data); add(it.t); }
+  }
+  return out;
+}
+// Delay at which this page's clock (whole seconds, rounded down) ticks to `value` at server
+// time `w`: the clock shows `value` from the moment the time left drops below value + 1.
+function clockDelay(value, w) {
+  const recs = clockRecords();
+  for (let i = recs.length - 1; i >= 0; i--) {
+    const r = recs[i];
+    if (!r.running) continue;
+    const at = r.utc + (r.secs - value - 1) * 1000;
+    if (at >= r.t - 2000) return (w - at) / 1000;
+  }
+  return null;
+}
+// When the lap counter went up, over the buffer: [{ t, lap }].
+function lapChanges() {
+  let prev = Number(buf.base.LapCount?.CurrentLap) || 0;
+  const out = [];
+  for (const it of buf.items) {
+    if (it.kind === 'snap') { prev = Number(it.data?.LapCount?.CurrentLap) || 0; continue; }
+    if (it.topic !== 'LapCount') continue;
+    const lap = Number(it.data?.CurrentLap);
+    if (lap > prev) out.push({ t: it.t, lap });
+    if (lap) prev = lap;
+  }
+  return out;
+}
+const MAX_SYNC = 125; // seconds; the slider stops at 120
+function syncApply(d) {
+  if (d == null || d < -1 || d > MAX_SYNC) return false;
+  setDelay(Math.max(0, d));
+  syncTap = { ...syncTap, done: true };
+  return true;
+}
+function syncTapNow() {
+  const w = Date.now() + offset;
+  const mode = syncMode();
+  syncTap = { w, mode };
+  if (mode === 'clock') {
+    const secs = clockSecs();
+    syncTap.value = secs == null ? '' : fmtClock(secs);
+  } else if (mode === 'lap') {
+    const laps = lapChanges().map((c) => ({ ...c, d: (w - c.t) / 1000 })).filter((c) => c.d >= -1 && c.d <= MAX_SYNC);
+    if (laps.length === 1) syncApply(laps[0].d);
+    else if (!laps.length) syncTap.error = 'The lap counter hasn\'t gone up in the last two minutes of data. Tap again the next time it changes on TV.';
+    else syncTap.laps = laps;
+  }
+  renderSync();
+}
+function renderSync() {
+  const mode = syncMode();
+  const hints = {
+    clock: 'Watch the session clock on TV. Tap the moment it ticks over, then check the time it showed.',
+    lap: 'Watch the lap counter on TV. Tap the moment it goes up, as the leader crosses the line.',
+    stopped: 'The session clock is stopped. Tap sync works while it runs; until then, nudge with − and +.',
+  };
+  $('syncHint').textContent = hints[mode] || 'Tap sync works while a session is live: the session clock in practice and qualifying, the lap counter in races. Until then, nudge with − and +.';
+  $('syncTap').disabled = mode !== 'clock' && mode !== 'lap';
+  const st = syncTap;
+  let html = '';
+  if (st?.done) html = `<p class="sync-ok">Delay set to ${esc(fmtDelay(delay))}. The page should now change together with the TV. If it's still a little off, nudge with − and +.</p>`;
+  else if (st?.error) html = `<p class="sync-err">${esc(st.error)}</p>`;
+  else if (st?.mode === 'clock') {
+    html = `<div class="sync-ask"><span class="field-label">The TV clock showed</span>
+      <div class="stepper"><button type="button" class="btn step" data-sync-adj="-1" aria-label="One second less">−</button>
+      <input id="syncClock" class="sel sync-clock" inputmode="numeric" autocomplete="off" value="${esc(st.value)}" aria-label="Time on the TV clock">
+      <button type="button" class="btn step" data-sync-adj="1" aria-label="One second more">+</button></div>
+      <button type="button" class="btn primary" data-sync-set>Set delay</button>
+      <span class="hint">Filled in with what this page showed at your tap; fix it if the TV said something else.</span>${st.clockErr ? `<p class="sync-err">${esc(st.clockErr)}</p>` : ''}</div>`;
+  } else if (st?.laps) {
+    // The one nearest the delay set now is probably it.
+    const likely = st.laps.reduce((bi, c, i) => (Math.abs(c.d - delay) < Math.abs(st.laps[bi].d - delay) ? i : bi), 0);
+    html = `<div class="sync-ask"><span class="field-label">Which lap did the TV just show?</span>
+      <div class="sync-laps">${st.laps.map((c, i) => `<button type="button" class="btn${i === likely ? ' primary' : ''}" data-sync-lap="${i}">Lap ${c.lap}</button>`).join('')}</div></div>`;
+  }
+  $('syncAsk').innerHTML = html;
+  renderSyncNow();
+}
+// What the page shows right now, to compare with the TV.
+function renderSyncNow() {
+  if (!$('syncDlg').open) return;
+  const parts = [];
+  const secs = clockSecs();
+  if (secs != null && sessionType() !== 'Race') parts.push(`clock ${fmtClock(secs)}`);
+  const lap = Number(state.LapCount?.CurrentLap);
+  if (lap && sessionType() === 'Race') parts.push(`lap ${lap}${state.LapCount.TotalLaps ? `/${state.LapCount.TotalLaps}` : ''}`);
+  $('syncNow').textContent = parts.length ? `This page now: ${parts.join(' · ')}` : '';
+}
+function openSync() {
+  syncTap = null;
+  renderDelay();
+  renderSync();
+  $('syncDlg').showModal();
+}
+$('syncTap').addEventListener('click', syncTapNow);
+$('liveChip').addEventListener('click', openSync);
+$('syncDlg').addEventListener('click', (e) => {
+  if (e.target.closest('[data-open-sync]')) return;
+  const adj = e.target.closest('[data-sync-adj]');
+  if (adj) {
+    const v = parseClock($('syncClock').value);
+    if (v != null) { syncTap.value = fmtClock(Math.max(0, v + Number(adj.dataset.syncAdj))); $('syncClock').value = syncTap.value; }
+    return;
+  }
+  if (e.target.closest('[data-sync-set]')) {
+    syncTap.value = $('syncClock').value;
+    const v = parseClock(syncTap.value);
+    const d = v == null ? null : clockDelay(v, syncTap.w);
+    if (v == null) syncTap.clockErr = 'Write the time as minutes:seconds, like 12:34.';
+    else if (!syncApply(d)) syncTap.clockErr = d != null && d < 0 ? 'The TV can\'t be ahead of the data. Check the time.' : 'That time isn\'t within the last two minutes of data. Check the time, or tap again.';
+    renderSync();
+    return;
+  }
+  const lb = e.target.closest('[data-sync-lap]');
+  if (lb) { syncApply(syncTap.laps[Number(lb.dataset.syncLap)].d); renderSync(); }
+});
+$('syncDlg').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.id === 'syncClock') { e.preventDefault(); $('syncDlg').querySelector('[data-sync-set]')?.click(); } });
+document.addEventListener('click', (e) => { if (e.target.closest('[data-open-sync]')) { $('settings').close(); openSync(); } });
+setInterval(renderSyncNow, 100);
+
 // ---------- settings ----------
 function openSettings() {
-  $('delay').value = delay;
-  $('delayVal').textContent = `${delay} s`;
+  renderDelay();
   // Favourite: drivers in the session, else the championship list.
   const opts = new Map();
   for (const d of Object.values(DL())) if (d?.Tla) opts.set(d.Tla, `${d.Tla} · ${d.FullName || d.BroadcastName || ''}`);
@@ -2737,15 +2918,6 @@ $('sessions').addEventListener('click', (e) => {
 });
 $('nextInfo').addEventListener('click', (e) => { if (e.target.closest('[data-back-live]')) backToLive(); });
 $('settings').addEventListener('click', (e) => {
-  const ds = e.target.closest('[data-delay-step]');
-  if (ds) {
-    const v = Math.min(120, Math.max(0, Number($('delay').value) + Number(ds.dataset.delayStep)));
-    $('delay').value = v;
-    $('delayVal').textContent = `${v} s`;
-    clearTimeout(delayStepTimer);
-    delayStepTimer = setTimeout(() => setDelay(v), 500);
-    return;
-  }
   const pb = e.target.closest('[data-pitshow]');
   if (pb) {
     showPit = pb.dataset.pitshow === '1';
@@ -2890,17 +3062,13 @@ window.addEventListener('resize', () => { if (window.innerWidth !== lastW) { las
 document.addEventListener('click', (e) => {
   if (e.target.closest('[data-open-settings]')) openSettings();
 });
-$('delay').addEventListener('input', (e) => { $('delayVal').textContent = `${e.target.value} s`; });
-function setDelay(v) {
-  delay = Math.min(120, Math.max(0, Math.round(v)));
-  store.set('delay', delay);
-  $('delay').value = delay;
-  $('delayVal').textContent = `${delay} s`;
-  connect(); // rebuild state from the server's buffer at the new delay
-}
+$('delay').addEventListener('input', (e) => { $('delayVal').textContent = fmtDelay(Number(e.target.value)); });
 $('delay').addEventListener('change', (e) => setDelay(Number(e.target.value)));
-// − and +: one second a tap. The page reconnects once the tapping stops.
-let delayStepTimer = null;
+// − and + (half a second a tap), in settings and in the sync window: applied at once.
+document.addEventListener('click', (e) => {
+  const ds = e.target.closest('[data-delay-step]');
+  if (ds) setDelay(delay + Number(ds.dataset.delayStep));
+});
 function renderPitShow() {
   for (const b of document.querySelectorAll('[data-pitshow]')) b.classList.toggle('on', (b.dataset.pitshow === '1') === showPit);
   $('pitShowState').textContent = showPit ? 'Shown' : 'Hidden';

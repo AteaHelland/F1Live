@@ -76,6 +76,18 @@ code { background: var(--panel-2); padding: 1px 5px; border-radius: 4px; font-si
 
 .chip { font-size: 12px; font-weight: 700; letter-spacing: .8px; text-transform: uppercase; padding: 3px 10px; border-radius: 6px; background: var(--panel-2); color: var(--muted); border: 1px solid var(--line); white-space: nowrap; }
 .chip.live { background: var(--red); color: #fff; border-color: var(--red); }
+button.chip { font-family: inherit; line-height: inherit; cursor: pointer; }
+/* Sync with TV */
+.sync-tap { font-size: 20px; padding: 18px 14px; border-radius: 12px; touch-action: manipulation; }
+.sync-tap:disabled { opacity: .45; cursor: default; }
+.sync-tap:active:not(:disabled) { transform: scale(.98); }
+.sync-ask { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
+.sync-clock { flex: 1; min-width: 0; text-align: center; font: inherit; font-size: 22px; font-variant-numeric: tabular-nums; padding: 6px; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; }
+.sync-laps { display: flex; flex-wrap: wrap; gap: 8px; }
+.sync-ok { color: var(--green, #3ad07a); margin: 6px 0 0; }
+.sync-err { color: #ff8a80; margin: 6px 0 0; }
+.sync-now { flex: 1; text-align: center; color: var(--muted); font-variant-numeric: tabular-nums; }
+.sync-open { align-self: flex-start; }
 .chip.live::before { content: '● '; animation: pulse 1.4s infinite; }
 .icon-btn { background: none; border: 1px solid var(--line); border-radius: 8px; width: 36px; height: 36px; display: grid; place-items: center; cursor: pointer; color: var(--muted); }
 .icon-btn:hover { color: var(--text); border-color: #3a424d; }
