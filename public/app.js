@@ -310,7 +310,7 @@ function renderHome() {
     return { ...s, startMs: start, done: now > start + s.minutes * 60000 };
   });
   const next = rows.find((r) => !r.done && r.startMs > now);
-  const hero = !wk ? `<div class="empty">${esc(noWeekendText())}</div>`
+  const hero = !wk ? (schedule?.teaser ? teaserHtml(schedule.teaser) : `<div class="empty">${esc(noWeekendText())}</div>`)
     : `<div class="hm-label">${next ? 'Next session' : 'Race weekend'}</div>
       <div class="hm-session">${esc(next?.name || wk.name)}</div>
       <div class="hm-gp">${esc(wk.name)}${wk.circuit ? ` · ${esc(wk.circuit)}` : ''}</div>
@@ -866,6 +866,18 @@ function renderNext() {
 }
 
 // ---------- next weekend ----------
+// Between seasons: the first round's dates from F1's calendar page, until the full calendar
+// (with session times) is in.
+function teaserHtml(t) {
+  const day = (iso) => new Date(`${iso}T12:00:00Z`);
+  const fmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+  const days = Math.ceil((Date.parse(`${t.startDate}T00:00:00Z`) - Date.now()) / 86400000);
+  return `<div class="hm-label">${t.season} season starts</div>
+    <div class="hm-session">${esc(t.place ? `${t.place} Grand Prix` : `Round 1`)}</div>
+    <div class="hm-when">${esc(fmt.format(day(t.startDate)))} – ${esc(fmt.format(day(t.endDate)))} ${t.season}</div>
+    ${days > 0 ? `<div class="hm-count">in <b>${days} day${days === 1 ? '' : 's'}</b></div>` : ''}
+    <p class="hint">Dates from F1's calendar. Session times show here once the calendar source (Jolpica) has the ${t.season} season.</p>`;
+}
 // Why there's no next weekend to show.
 function noWeekendText() {
   if (schedule?.error) return `Couldn't load the calendar (${schedule.error}).`;
@@ -881,7 +893,7 @@ function renderWeekend() {
   const el = $('weekend');
   const wk = schedule?.next;
   if (!wk) {
-    el.innerHTML = `<div class="empty">${esc(noWeekendText())}</div>`;
+    el.innerHTML = schedule?.teaser ? teaserHtml(schedule.teaser) : `<div class="empty">${esc(noWeekendText())}</div>`;
     return;
   }
   const now = Date.now();

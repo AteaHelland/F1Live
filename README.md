@@ -321,6 +321,7 @@ never written to the report.
 
 - Live timing: livetiming.formula1.com (unofficial)
 - Race calendar, standings and results: api.jolpi.ca (Ergast-compatible)
+- Between seasons, until Jolpica has the new season: the first race's dates from F1's calendar page (formula1.com/en/racing/<year>)
 - Team radio clips: played straight from livetiming.formula1.com
 - Track outlines: MultiViewer's public circuit API
 
