@@ -310,7 +310,7 @@ function renderHome() {
     return { ...s, startMs: start, done: now > start + s.minutes * 60000 };
   });
   const next = rows.find((r) => !r.done && r.startMs > now);
-  const hero = !wk ? `<div class="empty">${schedule?.error ? `Couldn't load the calendar (${esc(schedule.error)}).` : 'Loading the calendar…'}</div>`
+  const hero = !wk ? `<div class="empty">${esc(noWeekendText())}</div>`
     : `<div class="hm-label">${next ? 'Next session' : 'Race weekend'}</div>
       <div class="hm-session">${esc(next?.name || wk.name)}</div>
       <div class="hm-gp">${esc(wk.name)}${wk.circuit ? ` · ${esc(wk.circuit)}` : ''}</div>
@@ -866,12 +866,22 @@ function renderNext() {
 }
 
 // ---------- next weekend ----------
+// Why there's no next weekend to show.
+function noWeekendText() {
+  if (schedule?.error) return `Couldn't load the calendar (${schedule.error}).`;
+  if (!schedule) return 'Loading the calendar…';
+  const y = new Date().getFullYear();
+  if (schedule.seasons?.length && !schedule.seasons.some((s) => s > y)) {
+    return `The ${y} season is over. The ${y + 1} calendar shows here as soon as the calendar source (Jolpica) has it; the page checks every 6 hours.`;
+  }
+  return 'No upcoming race weekend found yet.';
+}
 function renderWeekend() {
   $('tzLabel').textContent = `Times in ${tz.replace(/_/g, ' ')}`;
   const el = $('weekend');
   const wk = schedule?.next;
   if (!wk) {
-    el.innerHTML = `<div class="empty">${schedule?.error ? `Couldn't load the calendar (${esc(schedule.error)}).` : 'No upcoming race weekend found yet.'}</div>`;
+    el.innerHTML = `<div class="empty">${esc(noWeekendText())}</div>`;
     return;
   }
   const now = Date.now();
