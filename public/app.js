@@ -441,7 +441,7 @@ async function replayInit() {
     const r = await getJson(`api/replay?id=${encodeURIComponent(rp.id)}&t=0&span=10000&itemsOnly=1&marks=1`);
     if (replay !== rp) return;
     if (!r.start) throw new Error('the recording is empty');
-    Object.assign(rp, { start: r.start, end: r.end, pos: r.start, until: r.start, loading: false, marks: r.marks || [] });
+    Object.assign(rp, { start: r.start, end: r.end, pos: r.start, until: r.start, loading: false, marks: r.marks || [], passes: r.passes || [] });
     await replaySeek(r.start); // load the start, paused
   } catch (e) {
     if (replay !== rp) return;
@@ -1900,10 +1900,11 @@ const INS_HELP = {
 <li><b>Purple</b> is the quickest stop so far. One that's a few seconds slower than the rest usually means a slow wheel change or being held for traffic.</li>
 <li><b>"used"</b> means the new set had laps on it already (often from qualifying).</li></ul>
 <p class="muted">Only races and sprints have pit stops worth tracking, so this card is hidden in practice and qualifying.</p>`,
-  overtakes: `<p>How many overtakes F1 has logged for each driver in this race, and when they came.</p>
-<ul><li><b>The line</b> runs from the start of the race to now, with a tick for every overtake. A cluster early on is the opening laps; one later is usually a driver on fresh tyres coming through.</li>
-<li><b>Many overtakes, few places gained</b> (compare ▲▼) means passing the same cars again after stops, or swapping places back and forth.</li></ul>
-<p class="muted">F1 doesn't explain what this feed counts, so the dashboard checks every entry against the timing: did that driver gain a place within 15 seconds? The line under the table says how many did. If most don't, the numbers aren't shown.</p>`,
+  overtakes: `<p>How often each driver passed another car on track, how often they were passed, and when.</p>
+<ul><li><b>The line</b> runs from the end of the opening lap to now, with a tick for every overtake. A cluster is usually a driver on fresh tyres coming through, or two cars swapping places.</li>
+<li><b>Many overtakes, few places gained</b> (compare ▲▼) means passing the same cars again after stops, or trading places back and forth.</li>
+<li><b>Not counted:</b> the opening lap, places gained while a car pits or breaks down, and anything under a safety car or red flag. Published totals often include some of those, so they can be a good deal higher.</li></ul>
+<p class="muted">Worked out from the order in the timing. An overtake shows about half a minute after it happened, once it's clear neither car was on its way to the pits.</p>`,
   battles: `<p>Every car within one second of the car ahead, which in F1 means close enough to attack.</p>
 <ul><li><b>Left</b> is the chaser, <b>right</b> the car ahead, each with their tyre and its age in laps. Fresher tyres on the chaser usually mean an overtake is coming.</li>
 <li><b>The trend</b> (closing / holding / dropping back) is how the gap changed per lap over the last few laps.</li>
@@ -2552,41 +2553,33 @@ function renderPits() {
 }
 
 // ---------- overtakes ----------
-// F1's log of overtakes, each checked by the server against the timing (see lib/history.js).
-const OT_MIN_SHARE = 0.5; // below this the feed is counting something else
-// Entries say how many ("count"), or number them 1, 2, 3…: then the last one is the total.
-function overtakeTotal(entries) {
-  const c = entries.map((e) => e.c);
-  return c.length > 1 && c.every((x, i) => x === i + 1) ? c.length : c.reduce((a, b) => a + b, 0);
-}
+// Passes on track, worked out by the server from the timing (lib/passes.js): from the recording in
+// a replay, so any recording has them, else from the session's history.
 function renderOvertakes() {
   if (!isRaceSession()) return setBody('ot|none', '', '<div class="empty">Overtakes are counted in races and sprints.</div>');
-  const h = shownHist();
-  const ot = h.filter((e) => e.k === 'ot').sort((a, b) => a.t - b.t);
+  const h = shownHist(), now = shownNow();
+  const ot = replay ? (replay.passes || []).filter((e) => e.t <= now) : h.filter((e) => e.k === 'pass');
   const order = runningOrder();
   const fnum = favNum();
-  const key = `ot|${ot.length}|${fnum}|${order.map(([n, l]) => `${n}${l.Position}`).join()}|${Math.round(shownNow() / 60000)}`;
+  const key = `ot|${ot.length}|${fnum}|${order.map(([n, l]) => `${n}${l.Position}`).join()}|${Math.round(now / 60000)}`;
   if (key === insKey) return;
-  if (!ot.length) return setBody(key, '', '<div class="empty">No overtakes logged yet. Recordings made by an older version of the dashboard don\'t have them; importing F1\'s copy (⟲ → Import past sessions) adds them.</div>');
-  const judged = ot.filter((e) => e.ok != null), good = judged.filter((e) => e.ok).length;
-  const checked = judged.length ? `${good} of ${judged.length} came with a gained place in the timing.` : '';
-  if (judged.length >= 10 && good / judged.length < OT_MIN_SHARE) {
-    return setBody(key, '', `<div class="empty">F1 logged ${ot.length} entries, but only ${good} of the ${judged.length} checked came with a gained place. This feed doesn't look like overtakes, so it isn't shown as such.</div>`);
-  }
-  const by = {};
-  for (const e of ot) (by[e.n] ||= []).push(e);
-  const rows = order.map(([n, l]) => ({ n, l, list: by[n] || [], total: overtakeTotal(by[n] || []) })).sort((a, b) => b.total - a.total || Number(a.l.Position) - Number(b.l.Position));
-  const from = h.find((e) => e.k === 'lap')?.t - 100000 || ot[0].t, start = Math.min(from, ot[0].t), end = Math.max(ot[ot.length - 1].t, Math.min(shownNow(), h.filter((e) => e.k === 'lap').pop()?.t || 0));
+  if (!ot.length) return setBody(key, '', '<div class="empty">No overtakes on track yet. Counting starts after the opening lap.</div>');
+  const by = {}, lost = {};
+  for (const e of ot) { (by[e.n] ||= []).push(e); lost[e.o] = (lost[e.o] || 0) + 1; }
+  const rows = order.map(([n, l]) => ({ n, l, list: by[n] || [], lost: lost[n] || 0 })).sort((a, b) => b.list.length - a.list.length || Number(a.l.Position) - Number(b.l.Position));
+  const laps = h.filter((e) => e.k === 'lap');
+  const start = Math.min(laps.length ? laps[0].t : Infinity, ot[0].t), end = Math.max(ot[ot.length - 1].t, laps.length ? laps[laps.length - 1].t : 0);
   const x = (t) => (((t - start) / Math.max(1, end - start)) * 100).toFixed(1);
   const html = `<div class="table-wrap"><table class="tbl ot">
-    <thead><tr><th>Driver</th><th class="num-c">Overtakes</th><th class="ot-line-h">Start → now</th><th class="num-c">Places</th></tr></thead>
+    <thead><tr><th>Driver</th><th class="num-c" title="Overtakes made">Made</th><th class="num-c" title="Times overtaken">Lost</th><th class="ot-line-h">Lap 1 → now</th><th class="num-c">Places</th></tr></thead>
     <tbody>${rows.map((r) => `<tr class="${r.n === fnum ? 'fav' : ''}">
       <td><span class="drv"><span class="bar" style="background:${colorOf(r.n)}"></span><span class="tla">${esc(tlaOf(r.n))}</span></span></td>
-      <td class="num-c b">${r.total || '<span class="muted">0</span>'}</td>
-      <td class="ot-line"><span>${r.list.map((e) => `<i style="left:${x(e.t)}%;background:${colorOf(r.n)}"></i>`).join('')}</span></td>
+      <td class="num-c b">${r.list.length || '<span class="muted">0</span>'}</td>
+      <td class="num-c muted">${r.lost}</td>
+      <td class="ot-line"><span>${r.list.map((e) => `<i style="left:${x(e.t)}%;background:${colorOf(r.n)}" title="${esc(tlaOf(e.o))}"></i>`).join('')}</span></td>
       <td class="num-c">${gainHtml(gainOf(r.n, r.l)) || '<span class="muted">out</span>'}</td>
     </tr>`).join('')}</tbody></table></div>
-    <p class="hint chart-note">Counted by F1: ${rows.reduce((a, r) => a + r.total, 0)} in all. ${checked} Places: won or lost since the start.</p>`;
+    <p class="hint chart-note">${ot.length} overtake${ot.length === 1 ? '' : 's'} on track. Left out: the opening lap, pit stops, safety cars and red flags. F1's official totals count more than this. Places: won or lost since the start.</p>`;
   setBody(key, '', html);
 }
 

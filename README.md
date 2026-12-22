@@ -99,9 +99,9 @@ The replay bar on its own: ![Replay markers](docs/screenshots/14-replay-markers.
   reduced under a safety car or VSC, and can be set by hand in ⚙ settings
 - The pit ghost on the track map can be hidden in ⚙ settings (the "If pit" column always shows)
 - Pit stop log: every stop with lap, tyre change, time standing still and time in the pit lane
-- Overtakes per driver in races, from F1's own log. F1 doesn't document what it counts, so every
-  entry is checked against the timing (did that driver gain a place within 15 seconds?), and the
-  numbers are only shown when most of them match
+- Overtakes on track per driver in races, worked out from the order in the timing. The opening lap,
+  pit stops, breakdowns, safety cars and red flags are left out. F1's own overtake feed isn't used:
+  it logs every place gained, whatever the reason
 - Deleted laps: a time taken away for track limits is struck through in the timing tower, race
   control lists them all, and in races each driver's count shows next to their name (TL)
 - Speed traps: each driver's best speed at the intermediate points, finish line and speed trap
