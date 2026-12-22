@@ -17,6 +17,7 @@ function fakeInfo(snap) {
   if (!snap.SessionInfo) return snap;
   const si = { ...snap.SessionInfo };
   if (process.env.FAKE_PATH) si.Path = process.env.FAKE_PATH;
+  if (process.env.FAKE_TESTING) Object.assign(si, { Type: 'Practice', Name: `Practice ${process.env.FAKE_TESTING}`, Meeting: { ...si.Meeting, Name: 'Pre-Season Testing' } }); // =<day>: a day of pre-season testing
   if (process.env.FAKE_START_IN) Object.assign(si, { StartDate: startAt, GmtOffset: '00:00:00' });
   return { ...snap, SessionInfo: si };
 }

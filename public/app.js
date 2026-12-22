@@ -310,7 +310,7 @@ function renderHome() {
     return { ...s, startMs: start, done: now > start + s.minutes * 60000 };
   });
   const next = rows.find((r) => !r.done && r.startMs > now);
-  const hero = !wk ? (schedule?.teaser ? teaserHtml(schedule.teaser) : `<div class="empty">${esc(noWeekendText())}</div>`)
+  const hero = schedule?.testing ? testingHtml(schedule.testing) : !wk ? (schedule?.teaser ? teaserHtml(schedule.teaser) : `<div class="empty">${esc(noWeekendText())}</div>`)
     : `<div class="hm-label">${next ? 'Next session' : 'Race weekend'}</div>
       <div class="hm-session">${esc(next?.name || wk.name)}</div>
       <div class="hm-gp">${esc(wk.name)}${wk.circuit ? ` · ${esc(wk.circuit)}` : ''}</div>
@@ -603,7 +603,7 @@ function backToLive() {
   window.history.replaceState(null, '', location.pathname + location.search);
   connect();
 }
-const weekendLabel = (s) => `${s.round ? `R${s.round} · ` : ''}${s.circuit}`;
+const weekendLabel = (s) => `${s.testing ? 'Testing · ' : s.round ? `R${s.round} · ` : ''}${s.circuit}`;
 async function openSessions() {
   const box = $('sessionsList');
   if (!sessionList) {
@@ -855,6 +855,11 @@ function renderNext() {
     html = `<span class="nx-label live">Live now</span>
       <span class="nx-main"><b>${esc(name || 'Session')}</b><span class="nx-gp"> · ${esc(shortGp(gp))}</span></span>
       ${count ? `<span class="nx-count">${esc(count)}</span>` : ''}`;
+  } else if (schedule?.testing) {
+    const t = schedule.testing, on = testingDay(t), days = daysTo(t.startDate);
+    html = `<span class="nx-label">${on ? 'Today' : `Next · ${esc(dayText(t.startDate))}`}</span>
+      <span class="nx-main"><b>Pre-season testing</b>${t.place ? `<span class="nx-gp"> · ${esc(t.place)}</span>` : ''}</span>
+      <span class="nx-count">${on ? `day ${on.n} of ${on.of}` : `in ${days} day${days === 1 ? '' : 's'}`}</span>`;
   } else if (next) {
     const soon = next.startMs - now < 3600000;
     html = `<span class="nx-label">Next · ${esc(fmtDay.format(new Date(next.startMs)))} ${esc(fmtTime.format(new Date(next.startMs)))}</span>
@@ -866,6 +871,28 @@ function renderNext() {
 }
 
 // ---------- next weekend ----------
+// Pre-season testing, from F1's calendar page: its days, a countdown, and the first race after it.
+const fmtDayUtc = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+const dayText = (iso) => fmtDayUtc.format(new Date(`${iso}T12:00:00Z`));
+function testingDay(t) { // { n, of } while it's on, else null
+  const today = new Date().toISOString().slice(0, 10);
+  if (today < t.startDate || today > t.endDate) return null;
+  const d = (iso) => Date.parse(`${iso}T00:00:00Z`) / 86400000;
+  return { n: d(today) - d(t.startDate) + 1, of: d(t.endDate) - d(t.startDate) + 1 };
+}
+const daysTo = (iso) => Math.ceil((Date.parse(`${iso}T00:00:00Z`) - Date.now()) / 86400000);
+function testingHtml(t) {
+  const on = testingDay(t), days = daysTo(t.startDate);
+  const wk = schedule?.next, f = schedule?.teaser;
+  const race = wk ? `${wk.name}, ${fmtDay.format(new Date(wk.sessions[0].start))} – ${fmtDay.format(new Date(wk.sessions[wk.sessions.length - 1].start))}`
+    : f ? `${f.place ? `${f.place} Grand Prix` : 'Round 1'}, ${dayText(f.startDate)} – ${dayText(f.endDate)}` : '';
+  return `<div class="hm-label">${on ? 'On now' : `${t.season} season`}</div>
+    <div class="hm-session">Pre-season testing</div>
+    <div class="hm-when">${t.place ? `${esc(t.place)} · ` : ''}${esc(dayText(t.startDate))} – ${esc(dayText(t.endDate))}</div>
+    <div class="hm-count">${on ? `day <b>${on.n}</b> of ${on.of}` : `in <b>${days} day${days === 1 ? '' : 's'}</b>`}</div>
+    ${race ? `<div class="hm-gp">First race: ${esc(race)}</div>` : ''}
+    <p class="hint">${on ? 'Live timing opens here by itself once cars are running.' : 'Live timing connects by itself on each test day. Dates from F1\'s calendar, which gives no hours.'}</p>`;
+}
 // Between seasons: the first round's dates from F1's calendar page, until the full calendar
 // (with session times) is in.
 function teaserHtml(t) {
@@ -892,6 +919,7 @@ function renderWeekend() {
   $('tzLabel').textContent = `Times in ${tz.replace(/_/g, ' ')}`;
   const el = $('weekend');
   const wk = schedule?.next;
+  if (schedule?.testing) { el.innerHTML = testingHtml(schedule.testing); return; }
   if (!wk) {
     el.innerHTML = schedule?.teaser ? teaserHtml(schedule.teaser) : `<div class="empty">${esc(noWeekendText())}</div>`;
     return;

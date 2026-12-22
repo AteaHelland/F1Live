@@ -121,6 +121,10 @@ The replay bar on its own: ![Replay markers](docs/screenshots/14-replay-markers.
 The dashboard only connects to F1's feed from 45 minutes before a session until about 90
 minutes after it.
 
+On pre-season testing days (dates from F1's calendar page) it connects from 04:00 to 18:00 UTC. The
+page doesn't give testing's hours, so the front page shows the days, and live timing opens once cars
+are running. Test days are saved as `<year>/Testing - <circuit>/P1`, `P2` and so on.
+
 Every session is saved in its own folder as it runs, under `data/sessions`:
 
     data/sessions/2026/R20 - Interlagos/P1/
@@ -321,7 +325,7 @@ never written to the report.
 
 - Live timing: livetiming.formula1.com (unofficial)
 - Race calendar, standings and results: api.jolpi.ca (Ergast-compatible)
-- Between seasons, until Jolpica has the new season: the first race's dates from F1's calendar page (formula1.com/en/racing/<year>)
+- Pre-season testing, and the first race's dates until Jolpica has the new season: F1's calendar page (formula1.com/en/racing/<year>)
 - Team radio clips: played straight from livetiming.formula1.com
 - Track outlines: MultiViewer's public circuit API
 

@@ -9,6 +9,7 @@ import zlib from 'node:zlib';
 import { promisify } from 'node:util';
 import { LiveTimingClient } from './lib/livetiming.js';
 import { Schedule, inLiveWindow } from './lib/schedule.js';
+import { testingOn } from './lib/f1calendar.js';
 import { DemoClient, demoCircuit, demoSchedule, demoStandings, demoRadioWav } from './lib/demo.js';
 import { applyItem, clone, sessionKey } from './public/merge.js';
 import { extractToken } from './lib/token.js';
@@ -240,7 +241,7 @@ function statusView() {
 
 async function tick() {
   if (!DEMO) await schedule.refresh();
-  const open = DEMO || LIVE_ALWAYS || inLiveWindow(schedule.races);
+  const open = DEMO || LIVE_ALWAYS || inLiveWindow(schedule.races) || testingOn(schedule.testing);
   if (open !== windowOpen) {
     windowOpen = open;
     log(open ? 'session window open — connecting to live timing' : 'session window closed — disconnecting');
@@ -454,6 +455,7 @@ async function handle(req, res) {
       const host = req.headers['x-forwarded-host'] || req.headers.host;
       const proto = req.headers['x-forwarded-proto'] || (host && !/:\d+$/.test(host) ? 'https' : 'http');
       const body = buildIcs(schedule.races, {
+        testing: schedule.testing,
         main: url.searchParams.get('main') === '1',
         alarm: Math.min(240, Math.max(0, Number(url.searchParams.get('alarm')) || 0)),
         url: host ? `${proto}://${host}/` : '',
