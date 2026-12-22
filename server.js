@@ -5,6 +5,8 @@ import fss from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
+import { promisify } from 'node:util';
 import { LiveTimingClient } from './lib/livetiming.js';
 import { Schedule, inLiveWindow } from './lib/schedule.js';
 import { DemoClient, demoCircuit, demoSchedule, demoStandings, demoRadioWav } from './lib/demo.js';
@@ -86,8 +88,9 @@ const renewer = DEMO || process.env.F1TV_RENEW === '0' ? null : new Renewer({
   userAgent: `f1live/${BUILD} (self-hosted dashboard)`,
 });
 if (renewer) {
-  setTimeout(() => renewer.tick(), 10e3);
-  setInterval(() => renewer.tick(), 10 * 60e3);
+  const renewTick = () => renewer.tick().catch((e) => log('F1 TV token renewal failed:', e.message));
+  setTimeout(renewTick, 10e3);
+  setInterval(renewTick, 10 * 60e3);
 }
 
 // For Uptime Kuma: 200 while the token is fine or can still renew itself in time, 503 when
@@ -136,10 +139,16 @@ let saved = null;
 try { saved = JSON.parse(await fs.readFile(HISTORY_FILE, 'utf8')); } catch {}
 const history = new History(saved);
 
+const MAX_CLIENT_QUEUE = 8 * 1024 * 1024;
 const clients = new Set();
 function broadcast(event, data) {
   const msg = `${event ? `event: ${event}\n` : ''}data: ${JSON.stringify(data)}\n\n`;
-  for (const res of clients) res.write(msg);
+  for (const res of clients) {
+    // A device that stopped reading (asleep, out of range) would have everything queued in
+    // memory for it. Let it go; the page reconnects by itself and gets a fresh start.
+    if (res.writableLength > MAX_CLIENT_QUEUE) { clients.delete(res); res.destroy(); continue; }
+    res.write(msg);
+  }
 }
 
 // A new session starts with a clean slate: the one before is saved to its own folder and
@@ -247,7 +256,7 @@ if (!DEMO && sessionKey(latest)) {
 }
 const jolpica = new Jolpica({ dataDir: DATA, base: JOLPICA_URL });
 await tick();
-setInterval(tick, 60000);
+setInterval(() => tick().catch((e) => log('schedule check failed:', e.message)), 60000);
 
 // ---------- circuit outline (MultiViewer API, cached on disk) ----------
 async function circuit(key, year) {
@@ -294,6 +303,7 @@ const mates = new Map(); // year → { at, promise }
 function teammatesOf(year) {
   const hit = mates.get(year);
   if (hit && Date.now() - hit.at < 30 * 60000) return hit.promise;
+  let missing = 0;
   const promise = (async () => {
     const season = await jolpica.season(year);
     const done = season.races.filter((r) => r.done);
@@ -301,12 +311,19 @@ function teammatesOf(year) {
     for (const r of done) {
       // Older rounds are settled: a week-old copy is fine. The latest can still change.
       const ttl = r === done[done.length - 1] ? 30 * 60000 : 7 * 86400000;
-      const [q, race] = [await jolpica.results(year, r.round, 'qualifying', ttl).catch(() => null), await jolpica.results(year, r.round, 'race', ttl).catch(() => null)];
-      rounds.push({ qualifying: q?.rows || [], race: race?.rows || [] });
+      const get = (kind) => jolpica.results(year, r.round, kind, ttl).catch(() => null);
+      const q = await get('qualifying'), race = await get('race');
+      // A round that couldn't be fetched is left out and counted as missing, not as a round
+      // where nothing happened.
+      if (!q || !race) { missing++; continue; }
+      rounds.push({ qualifying: q.rows, race: race.rows });
     }
-    return { season: Number(year), rounds: done.length, pairs: teammates(rounds) };
+    if (missing) entry.at = Date.now() - 28 * 60000; // try the missing rounds again in 2 minutes
+    if (done.length && !rounds.length) throw new Error('no round could be fetched');
+    return { season: Number(year), rounds: rounds.length, missing, pairs: teammates(rounds) };
   })();
-  mates.set(year, { at: Date.now(), promise });
+  const entry = { at: Date.now(), promise };
+  mates.set(year, entry);
   promise.catch(() => mates.delete(year));
   return promise;
 }
@@ -315,8 +332,40 @@ function teammatesOf(year) {
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json' };
 
 function json(res, code, body) {
-  res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-  res.end(JSON.stringify(body));
+  return sendText(res, code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }, JSON.stringify(body));
+}
+// Text, compressed when it's big enough to matter and the browser takes it.
+const gzip = promisify(zlib.gzip);
+const takesGzip = (req) => /\bgzip\b/.test(req?.headers['accept-encoding'] || '');
+async function sendText(res, code, headers, text) {
+  let body = Buffer.from(text);
+  if (body.length > 2048 && takesGzip(res.req)) {
+    body = await gzip(body, { level: 5 });
+    headers = { ...headers, 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' };
+  }
+  res.writeHead(code, { ...headers, 'Content-Length': body.length });
+  res.end(body);
+}
+
+// The page's own files, read and compressed once per start. A versioned address (?v=<build>)
+// never changes, so the browser may keep it for good; the rest is checked with an ETag.
+const pageFiles = new Map(); // file → { text, gz }
+async function sendPageFile(req, res, file, isVersioned) {
+  let f = pageFiles.get(file);
+  if (!f) {
+    const text = Buffer.from(versioned(await fs.readFile(file, 'utf8')));
+    pageFiles.set(file, f = { text, gz: await gzip(text, { level: 9 }) });
+  }
+  const etag = `W/"${BUILD}"`;
+  const headers = {
+    'Content-Type': TYPES[path.extname(file)] || 'text/plain', ETag: etag, Vary: 'Accept-Encoding',
+    'Cache-Control': isVersioned ? 'public, max-age=31536000, immutable' : 'no-cache',
+  };
+  if (req.headers['if-none-match'] === etag) { res.writeHead(304, headers); return res.end(); }
+  const zip = takesGzip(req);
+  const body = zip ? f.gz : f.text;
+  res.writeHead(200, { ...headers, ...(zip ? { 'Content-Encoding': 'gzip' } : {}), 'Content-Length': body.length });
+  res.end(body);
 }
 
 async function readBody(req, limit = 64 * 1024) {
@@ -330,30 +379,36 @@ async function readBody(req, limit = 64 * 1024) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://x');
+const server = http.createServer((req, res) => {
+  // Whatever goes wrong with one request stays with that request.
+  handle(req, res).catch((e) => { log('request error', e); res.destroy(); });
+});
+async function handle(req, res) {
+  let url;
+  // A malformed address ("//", "/%") is the caller's mistake; it must not take the server down.
+  try { url = new URL(req.url, 'http://x'); decodeURIComponent(url.pathname); }
+  catch { return json(res, 400, { error: 'bad address' }); }
   try {
     if (url.pathname === '/healthz') return json(res, 200, { ok: true, live: live.info().status });
     if (url.pathname === '/api/status') return json(res, 200, statusView());
     if (url.pathname === '/api/token/health') { const h = tokenHealth(); return json(res, h.ok ? 200 : 503, h); }
     if (url.pathname === '/api/schedule') return json(res, 200, DEMO ? demoSchedule() : schedule.view());
     if (url.pathname === '/api/state') return json(res, 200, latest);
-    if (url.pathname === '/api/sessions') return json(res, 200, await archive.list());
+    if (url.pathname === '/api/sessions') return await json(res, 200, await archive.list());
     if (url.pathname === '/api/replay') {
       const t = Number(url.searchParams.get('t')) || 0;
       const span = Math.min(600000, Math.max(10000, Number(url.searchParams.get('span')) || 120000));
       let body;
       try { body = await player.window(url.searchParams.get('id'), t, span, url.searchParams.get('itemsOnly') === '1', url.searchParams.get('marks') === '1'); }
       catch (e) { return json(res, 404, { error: e.code === 'ENOENT' ? 'no recording for this session' : e.message }); }
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-      return res.end(body);
+      return await sendText(res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, body);
     }
     if (url.pathname === '/api/session') {
-      try { return json(res, 200, await archive.load(url.searchParams.get('id'))); }
+      try { return await json(res, 200, await archive.load(url.searchParams.get('id'))); }
       catch (e) { return json(res, 404, { error: e.code === 'ENOENT' ? 'session not found' : e.message }); }
     }
     if (url.pathname === '/api/summary') {
-      try { return json(res, 200, await summaryOf(url.searchParams.get('id'))); }
+      try { return await json(res, 200, await summaryOf(url.searchParams.get('id'))); }
       catch (e) { return json(res, 404, { error: e.code === 'ENOENT' ? 'session not found' : e.message }); }
     }
     if (url.pathname === '/api/seen' && req.method === 'POST') {
@@ -374,24 +429,24 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/teammates') {
       const year = url.searchParams.get('year') || String(new Date().getUTCFullYear());
       if (!/^\d{4}$/.test(year)) return json(res, 400, { error: 'bad year' });
-      try { return json(res, 200, await teammatesOf(year)); }
+      try { return await json(res, 200, await teammatesOf(year)); }
       catch (e) { return json(res, 502, { error: e.message }); }
     }
     if (url.pathname === '/api/standings') {
       if (DEMO) return json(res, 200, demoStandings());
-      try { return json(res, 200, await jolpica.standings()); }
+      try { return await json(res, 200, await jolpica.standings()); }
       catch (e) { return json(res, 502, { error: e.message }); }
     }
     if (url.pathname === '/api/season') {
       const year = url.searchParams.get('year') || String(new Date().getUTCFullYear());
       if (!/^\d{4}$/.test(year)) return json(res, 400, { error: 'bad year' });
-      try { return json(res, 200, await jolpica.season(year)); }
+      try { return await json(res, 200, await jolpica.season(year)); }
       catch (e) { return json(res, 502, { error: e.message }); }
     }
     if (url.pathname === '/api/results') {
       const year = url.searchParams.get('year') || '', round = url.searchParams.get('round') || '';
       if (!/^\d{4}$/.test(year) || !/^\d{1,2}$/.test(round)) return json(res, 400, { error: 'bad year/round' });
-      try { return json(res, 200, await jolpica.results(year, round, url.searchParams.get('kind') || 'race')); }
+      try { return await json(res, 200, await jolpica.results(year, round, url.searchParams.get('kind') || 'race')); }
       catch (e) { return json(res, 502, { error: e.message }); }
     }
     if (url.pathname === '/calendar.ics') {
@@ -412,7 +467,7 @@ const server = http.createServer(async (req, res) => {
       return res.end(wav);
     }
     if (url.pathname === '/api/circuit') {
-      try { return json(res, 200, await circuit(url.searchParams.get('key') || '', url.searchParams.get('year') || '')); }
+      try { return await json(res, 200, await circuit(url.searchParams.get('key') || '', url.searchParams.get('year') || '')); }
       catch (e) { return json(res, 404, { error: e.message }); }
     }
     if (url.pathname === '/api/token' && (req.method === 'POST' || req.method === 'DELETE') && !authorized(req)) {
@@ -457,17 +512,14 @@ const server = http.createServer(async (req, res) => {
     const file = path.normalize(path.join(PUBLIC, p));
     if (!file.startsWith(PUBLIC + path.sep)) return json(res, 403, { error: 'forbidden' });
     if (!fss.existsSync(file) || fss.statSync(file).isDirectory()) return json(res, 404, { error: 'not found' });
-    if (/\.(html|js|css)$/.test(file)) {
-      res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'text/plain', 'Cache-Control': 'no-cache' });
-      return res.end(versioned(await fs.readFile(file, 'utf8')));
-    }
+    if (/\.(html|js|css)$/.test(file)) return await sendPageFile(req, res, file, url.searchParams.get('v') === BUILD);
     res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
     fss.createReadStream(file).pipe(res);
   } catch (e) {
     log('request error', e);
-    if (!res.headersSent) json(res, 500, { error: e.message });
+    if (!res.headersSent) await json(res, 500, { error: e.message });
   }
-});
+}
 
 server.listen(PORT, () => log(`f1 dashboard on :${PORT}${DEMO ? ' (demo mode)' : ''}; token ${token ? 'present' : 'not set'}; token changes ${SECRET ? 'need the secret' : 'are open (F1LIVE_SECRET not set)'}`));
 for (const sig of ['SIGINT', 'SIGTERM']) {

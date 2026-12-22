@@ -1,0 +1,10 @@
+# Not needed in the image; keeps recordings and secrets out of the build
+.git
+.env
+.env.*
+data
+docs
+login
+node_modules
+test
+*.patch

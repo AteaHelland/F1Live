@@ -2084,7 +2084,7 @@ function titleBox(rows, who, proj) {
 // ---------- teammates over the season ----------
 let mates = null, matesErr = null, matesAt = 0;
 async function loadMates() {
-  if ((mates || matesErr) && Date.now() - matesAt < 10 * 60000) return;
+  if ((mates || matesErr) && Date.now() - matesAt < (mates?.missing || matesErr ? 3 : 10) * 60000) return;
   if (!standings?.season || matesAt === -1) return;
   matesAt = -1; // loading
   try { mates = await getJson(`api/teammates?year=${standings.season}`); matesErr = null; }
@@ -2118,19 +2118,23 @@ function renderMates(tools, colorFor) {
       <td class="num-c hide-sm muted">${p.gap == null ? '' : `${esc(p.gap >= 0 ? p.a.code : p.b.code)} ${Math.abs(p.gap).toFixed(3)} s`}</td>
       <td class="num-c hide-sm muted">${p.rounds}</td>
     </tr>`).join('')}</tbody></table></div>
-    <p class="hint chart-note">After ${mates.rounds} rounds of ${mates.season}. Qualifying: who qualified ahead. Race: who finished ahead, counting only races both were classified in. Quali gap: the typical (median) gap, measured in the last part both drivers took part in, and who it favours.</p>`;
+    <p class="hint chart-note">After ${mates.rounds} rounds of ${mates.season}${mates.missing ? ` (${mates.missing} couldn't be fetched just now and ${mates.missing === 1 ? 'is' : 'are'} left out)` : ''}. Qualifying: who qualified ahead. Race: who finished ahead, counting only races both were classified in. Quali gap: the typical (median) gap, measured in the last part both drivers took part in, and who it favours.</p>`;
   setBody(key, tools, html);
 }
 
-async function loadStandings(force) {
-  if (!force && standings && Date.now() - standingsAt < 10 * 60000) return;
-  standingsAt = Date.now();
+// Asked for on every redraw, so: one request at a time, and a minute's pause after a failure.
+let standingsLoading = false;
+async function loadStandings() {
+  if (standingsLoading || Date.now() - standingsAt < (standingsErr ? 60000 : 10 * 60000)) return;
+  standingsLoading = true;
   try {
     const res = await fetch('api/standings');
     const j = await res.json();
     if (!res.ok) throw new Error(j.error);
     standings = j; standingsErr = null;
   } catch (e) { standingsErr = e.message; }
+  standingsAt = Date.now();
+  standingsLoading = false;
   insReset();
   dirty = true;
 }
@@ -2200,15 +2204,17 @@ async function loadSeason(year) {
   } catch (e) { seasonErr = e.message; return null; }
 }
 
-let seasonLoading = false;
+// Read again every half hour: a page left open over a weekend should list the new race.
+let seasonLoading = false, seasonAt = 0;
 async function ensureSeason() {
-  if (season || seasonLoading) return;
+  if (seasonLoading || Date.now() - seasonAt < (season ? 30 * 60000 : 60000)) return;
   seasonLoading = true;
   const y = new Date().getFullYear();
   let s = await loadSeason(y);
   if (s && !s.races.some((r) => r.done)) s = (await loadSeason(y - 1)) || s;
-  season = s;
+  if (s) { season = s; seasonErr = null; } // a failed re-read keeps what's there
   seasonLoading = false;
+  seasonAt = Date.now();
   if (season && (!resSel || !season.races.some((r) => r.round === resSel.round && season.season === resSel.year))) {
     const last = [...season.races].reverse().find((r) => r.done);
     if (last) resSel = { year: season.season, round: last.round, kind: resSel?.kind || 'race' };
@@ -2219,14 +2225,18 @@ async function ensureSeason() {
 
 async function loadResults(sel) {
   const k = `${sel.year}/${sel.round}/${sel.kind}`;
-  if (resCache.has(k)) return;
-  resCache.set(k, { loading: true });
+  // Errors are tried again after a minute and results not published yet after five; published
+  // ones are read again after half an hour (penalties can still change them).
+  const had = resCache.get(k);
+  if (had && (had.loading || Date.now() - had.at < (had.error ? 60000 : had.rows?.length ? 30 * 60000 : 5 * 60000))) return;
+  if (had?.rows?.length) had.at = Date.now(); // keep showing these meanwhile
+  else resCache.set(k, { loading: true });
   try {
     const res = await fetch(`api/results?year=${sel.year}&round=${sel.round}&kind=${sel.kind}`);
     const j = await res.json();
     if (!res.ok) throw new Error(j.error);
-    resCache.set(k, j);
-  } catch (e) { resCache.set(k, { error: e.message }); }
+    resCache.set(k, { ...j, at: Date.now() });
+  } catch (e) { if (!had?.rows?.length) resCache.set(k, { error: e.message, at: Date.now() }); }
   insReset();
   dirty = true;
 }
