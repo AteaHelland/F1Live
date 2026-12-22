@@ -144,14 +144,30 @@ async function askAll(token, topics, onFeed) {
 }
 
 // ---------- F1's archive of the session ----------
+// Asked without the token first; if F1 wants a sign-in (401/403), again with it. The token is
+// only ever sent to the archive's own address, and redirects aren't followed with it.
+let archiveToken = null, archiveUsedToken = false;
+async function archiveFetch(url, method, ms) {
+  const go = (auth) => fetch(url, {
+    method, signal: AbortSignal.timeout(ms), redirect: auth ? 'error' : 'follow',
+    headers: auth ? { 'User-Agent': UA, Authorization: `Bearer ${archiveToken}` } : { 'User-Agent': UA },
+  });
+  if (archiveUsedToken) return go(true);
+  const res = await go(false);
+  if ((res.status !== 401 && res.status !== 403) || !archiveToken) return res;
+  await res.body?.cancel();
+  const again = await go(true);
+  if (again.ok) archiveUsedToken = true;
+  return again;
+}
 async function getText(url) {
-  const res = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(30000) });
+  const res = await archiveFetch(url, 'GET', 30000);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return (await res.text()).replace(/^﻿/, '');
 }
 async function headSize(url) {
   try {
-    const res = await fetch(url, { method: 'HEAD', headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(20000) });
+    const res = await archiveFetch(url, 'HEAD', 20000);
     if (!res.ok) return { error: `HTTP ${res.status}` };
     return { bytes: Number(res.headers.get('content-length')) || null };
   } catch (e) { return { error: e.message }; }
@@ -199,6 +215,7 @@ await fs.mkdir(path.join(dir, 'topics'), { recursive: true });
 await fs.mkdir(path.join(dir, 'archive'), { recursive: true });
 let token = null;
 try { token = (await fs.readFile(path.join(DATA, 'f1tv-token.txt'), 'utf8')).trim() || null; } catch {}
+archiveToken = token;
 
 const R = { at: new Date().toISOString(), minutes: MINUTES, token: token ? 'used' : 'none saved', live: null, liveError: null, noToken: null, archive: null, session: null };
 const stats = {}; // topic → { n, bytes, first, samples }
@@ -298,6 +315,7 @@ if (R.archive) {
   const a = R.archive;
   L.push('## F1\'s archive of the session', '', `Path: \`${a.path || 'none'}\``, '');
   if (a.error) L.push(`Could not read the index: ${a.error}`, '');
+  else L.push(`F1 TV token needed to read it: ${archiveUsedToken ? 'yes' : 'no'}`, '');
   const feeds = Object.entries(a.feeds || {});
   if (feeds.length) {
     L.push('| Feed | Dashboard uses it | Answered on the live hub | Key frame | Full stream |', '|---|---|---|---|---|');
