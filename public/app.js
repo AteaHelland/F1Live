@@ -987,7 +987,7 @@ function renderHeader() {
 
   const lc = state.LapCount;
   $('lapInfo').innerHTML = hasSession() && lc?.CurrentLap && sessionType() === 'Race'
-    ? `Lap <b>${lc.CurrentLap}</b>${lc.TotalLaps ? `/${lc.TotalLaps}` : ''}` : '';
+    ? `Lap <b>${esc(lc.CurrentLap)}</b>${lc.TotalLaps ? `/${esc(lc.TotalLaps)}` : ''}` : '';
   $('clockInfo').innerHTML = ''; // time left is shown in the centre of the header
 
   const chip = $('liveChip');
@@ -1492,13 +1492,13 @@ function renderTower() {
     const st = stints[stints.length - 1];
     const comp = (st?.Compound || '').toUpperCase();
     const tyre = st
-      ? `<span class="tyre"><span class="t ${esc(comp)}"><span>${LETTER[comp] || '?'}</span></span><span class="age">${st.TotalLaps ?? ''}</span>${st.New === 'false' ? '<span class="used" title="Used set">u</span>' : ''}</span>`
+      ? `<span class="tyre"><span class="t ${esc(comp)}"><span>${LETTER[comp] || '?'}</span></span><span class="age">${esc(st.TotalLaps ?? '')}</span>${st.New === 'false' ? '<span class="used" title="Used set">u</span>' : ''}</span>`
       : '';
     return `<tr data-num="${esc(num)}" class="${out ? 'out' : ''}${l.InPit ? ' inpit' : ''}${num === fnum ? ' fav' : ''}${num === tnum && isLive() ? ' sel' : ''}${dz ? ' dz' : ''}${cutRow ? ' cut' : ''}${mv > 0 ? ' up' : mv < 0 ? ' down' : ''}">
       <td class="c-vis"><button type="button" class="vis${mapHidden.has(d.Tla || num) ? ' off' : ''}" data-vis="${esc(d.Tla || num)}" aria-pressed="${!mapHidden.has(d.Tla || num)}" aria-label="${mapHidden.has(d.Tla || num) ? 'Show' : 'Hide'} ${esc(d.Tla || num)} on the map">${mapHidden.has(d.Tla || num) ? EYE_OFF : EYE_ON}</button></td>
       <td class="c-pos">${esc(pg ? pg[num].pos : l.Position || '')}</td>
       <td class="c-gain"${gain ? ` title="Started P${gain.grid}"` : ''}>${gainHtml(gain)}</td>
-      <td class="c-drv"><span class="drv"><span class="bar" style="background:#${esc(d.TeamColour || '666')}"></span><span class="num">${esc(num)}</span><span class="tla">${esc(d.Tla || num)}</span>${penBadge(num)}${warnBadge(num)}<span class="team">${esc(d.TeamName || '')}</span></span></td>
+      <td class="c-drv"><span class="drv"><span class="bar" style="background:${colorOf(num)}"></span><span class="num">${esc(num)}</span><span class="tla">${esc(d.Tla || num)}</span>${penBadge(num)}${warnBadge(num)}<span class="team">${esc(d.TeamName || '')}</span></span></td>
       <td class="c-gap${leadCls(gap)}">${out ? `<span class="badge out">${l.KnockedOut && q ? esc(koPart(l, q)) : 'OUT'}</span>` : esc(gap)}</td>
       <td class="c-int${leadCls(int)}">${out ? '' : esc(int)}</td>
       <td class="c-last ${isDeleted(num, last.Value) ? 't-del" title="Lap deleted' : lastCls}">${esc(last.Value || '')}</td>
@@ -1508,7 +1508,7 @@ function renderTower() {
       <td class="c-sec">${secCell(secs[2])}</td>
       <td class="c-tyre">${l.InPit ? '<span class="badge">PIT</span>' : tyre}</td>
       <td class="c-ghost${w && w.pos > pos ? ' drop' : ''}"${w ? ` title="${esc(pitText(w))}"` : ''}>${w ? `P${w.pos}` : ''}</td>
-      <td class="c-pit">${l.NumberOfPitStops || ''}</td>
+      <td class="c-pit">${esc(l.NumberOfPitStops || '')}</td>
     </tr>`;
   }).join('') + koLine;
   renderFavBar(rows, kind);
@@ -1811,7 +1811,7 @@ function renderTele() {
   el.innerHTML = `
     <div class="tele-top">
       <div class="tele-big"><span class="tele-speed">${speedVal(s.v)}</span><span class="tele-unit">${speedUnit()}</span></div>
-      <div class="tele-gear"><span class="tele-k">Gear</span><b>${s.gear || 'N'}</b></div>
+      <div class="tele-gear"><span class="tele-k">Gear</span><b>${Number(s.gear) || 'N'}</b></div>
       ${parked ? `<div class="tele-parked">${where}<span class="muted">${s.off ? ' · engine off' : ''}</span></div>` : ''}
       <div class="tele-bars"${parked ? ' hidden' : ''}>
         <div class="tb"><span class="tele-k">RPM</span><span class="tb-track"><span class="tb-fill rpm" style="width:${rpmPct}%"></span></span><span class="tb-v">${s.rpm.toLocaleString('en-GB')}</span></div>
@@ -2416,7 +2416,7 @@ function renderStandings() {
   }
   const proj = projection();
   const teamColor = {};
-  for (const d of Object.values(DL())) if (d?.TeamName) teamColor[d.TeamName] = `#${d.TeamColour}`;
+  for (const [n, d] of Object.entries(DL())) if (d?.TeamName) teamColor[d.TeamName] = colorOf(n);
   const colorFor = (code, team) => { const n = numOfTla(code); return n ? colorOf(n) : teamColor[team] || 'var(--line)'; };
   if (standTab === 'mates') {
     const c2 = spoilerCover(false); // qualifying results are in it too
@@ -2529,7 +2529,7 @@ function renderResults() {
   if (data.error) return setBody(key, tools, `<div class="empty">Couldn't load these results (${esc(data.error)}).</div>`);
   if (!data.rows.length) return setBody(key, tools, '<div class="empty">No results published for this yet.</div>');
   const teamColor = {};
-  for (const d of Object.values(DL())) if (d?.TeamName) teamColor[d.TeamName] = `#${d.TeamColour}`;
+  for (const [n, d] of Object.entries(DL())) if (d?.TeamName) teamColor[d.TeamName] = colorOf(n);
   const colorFor = (r) => { const n = numOfTla(r.code); return n ? colorOf(n) : teamColor[r.team] || 'var(--line)'; };
   const q = resSel.kind === 'qualifying';
   const html = `<div class="table-wrap"><table class="tbl">
@@ -3461,7 +3461,8 @@ async function tokenFetch(opts, url = 'api/token') {
     const secret = savedSecret();
     const res = await fetch(url, { ...opts, headers: { ...(opts.headers || {}), ...(secret ? { 'X-F1Live-Secret': secret } : {}) } });
     if (res.status !== 401 || attempt) return res;
-    const typed = prompt('This dashboard needs its secret for this:');
+    const open = location.protocol === 'http:' && !/^(localhost|127\.)/.test(location.hostname);
+    const typed = prompt(`This dashboard needs its secret for this:${open ? '\n\nThis address is not encrypted, so others on the network could read it. Use the https address if you have one.' : ''}`);
     if (!typed) return res;
     try { localStorage.setItem('f1live-secret', typed.trim()); } catch {}
   }

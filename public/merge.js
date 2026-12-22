@@ -11,6 +11,7 @@ export function deepMerge(target, source) {
   if (Array.isArray(source)) return clone(source);
   if (target === null || typeof target !== 'object') target = {};
   for (const key of Object.keys(source)) {
+    if (key === '__proto__') continue; // would change every object there is
     const val = source[key];
     if (key === '_deleted' && Array.isArray(val)) {
       for (const k of val) {
@@ -32,6 +33,7 @@ export function deepMerge(target, source) {
 export function applyItem(state, item) {
   if (item.kind === 'snap') return clone(item.data);
   const { topic, data } = item;
+  if (topic === '__proto__') return state;
   if (topic === 'Position' || topic === 'Heartbeat' || topic === 'CarData') {
     state[topic] = clone(data); // latest sample only
   } else {

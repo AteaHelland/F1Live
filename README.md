@@ -268,7 +268,19 @@ can't read it). To lock that down, create `.env` next to `docker-compose.yml`:
 
 Put the same value in `login/.env`, then run `sudo docker compose up -d` in both folders. The
 page asks for the secret the first time you save or remove a token in a browser, and
-remembers it there.
+remembers it there. Then `chmod 600 .env`, so other users on the server can't read it. Paste the
+token and the secret on the https address: plain http sends them readable across your network.
+
+### Security
+
+- If the page has a public name, put it in `.env` as `ALLOWED_HOSTS=f1.example.com` (more than one:
+  separate them with commas). It then refuses names that aren't on the list, so a website can't point
+  its own name at your server and use the page from your browser. IP addresses, single names and
+  local ones (`.home.arpa`, `.local`, `.lan`, `.home`, `.internal`) always work.
+- The page has no sign-in of its own. Don't put it on the internet without one in front, such as
+  authentik or Authelia.
+- Other websites can't change anything, load scripts into the page or show it in a frame.
+- The container can only write to `data/` and gets at most 3 GB of memory.
 
 ## Configuration
 
@@ -281,6 +293,7 @@ Set these under `environment:` in `docker-compose.yml`, then run `sudo docker co
 | `LIVE_ALWAYS` | `0` | `1` stays connected to F1 all the time, not just around sessions |
 | `BUFFER_SECONDS` | `150` | How much recent data the server keeps, which caps the broadcast delay |
 | `F1LIVE_SECRET` | – | Required to change, remove or renew the token and to replace saved sessions with F1's copy; set it in `.env` (see above) |
+| `ALLOWED_HOSTS` | – | Public names the page is reached at (see [Security](#security)); set it in `.env` |
 | `F1TV_TOKEN` | – | A token to start with (one saved through settings takes priority) |
 | `F1TV_RENEW` | `1` | `0` turns off renewing the token from the F1 session inside it |
 | `RECORD_WEEKENDS` | `3` | Race weekends whose sessions keep their replay recording (`0` = all) |

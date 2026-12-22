@@ -27,6 +27,7 @@ const MINUTES = Math.max(0, Number(opt('minutes', 2)) || 0);
 const UA = 'f1-home-dashboard/1.0';
 const RS = '\x1e';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const fileName = (s) => String(s).replace(/[^\w.-]+/g, '_').replace(/^\.+/, '');
 
 // Every topic name seen in F1's feed or in other projects. Unknown ones cost nothing to ask for.
 const CANDIDATES = [...new Set([
@@ -186,7 +187,7 @@ async function probeArchive(sessionPath, dir) {
           let data = JSON.parse(text);
           data = plain(name, data);
           feed.shape = shape(data);
-          await fs.writeFile(path.join(dir, 'archive', `${name}.json`), JSON.stringify(data, null, 1).slice(0, 300000));
+          await fs.writeFile(path.join(dir, 'archive', `${fileName(name)}.json`), JSON.stringify(data, null, 1).slice(0, 300000));
         } catch (e) { feed.keyError = e.message; }
       }
       if (f.StreamPath) Object.assign(feed, { streamInfo: await headSize(`${base}${f.StreamPath}`) });
@@ -278,10 +279,10 @@ if (R.live && extra.length) {
 
 // ---------- write it up ----------
 for (const [t, v] of Object.entries(R.live || {})) {
-  if (v.snapshot !== undefined) await fs.writeFile(path.join(dir, 'topics', `${t}.snapshot.json`), JSON.stringify(v.snapshot, null, 1).slice(0, 300000));
+  if (v.snapshot !== undefined) await fs.writeFile(path.join(dir, 'topics', `${fileName(t)}.snapshot.json`), JSON.stringify(v.snapshot, null, 1).slice(0, 300000));
 }
 for (const [t, s] of Object.entries(stats)) {
-  await fs.writeFile(path.join(dir, 'topics', `${t}.updates.jsonl`), s.samples.map((x) => JSON.stringify(x).slice(0, 20000)).join('\n') + '\n');
+  await fs.writeFile(path.join(dir, 'topics', `${fileName(t)}.updates.jsonl`), s.samples.map((x) => JSON.stringify(x).slice(0, 20000)).join('\n') + '\n');
 }
 const L = [];
 L.push(`# F1 live timing probe, ${R.at.slice(0, 16).replace('T', ' ')} UTC`, '');

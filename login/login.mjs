@@ -227,7 +227,8 @@ async function signIn(ctx) {
     }
     return t;
   } catch (e) {
-    await page.screenshot({ path: `${DATA}/last-error.png`, fullPage: true }).catch(() => {});
+    // It can show the account's address, so only this container's user may read it.
+    await page.screenshot({ path: `${DATA}/last-error.png`, fullPage: true }).then(() => fs.chmod(`${DATA}/last-error.png`, 0o600)).catch(() => {});
     throw e;
   }
 }
@@ -302,7 +303,7 @@ function statusView() {
     tokenExpires: state.tokenExpires ? new Date(state.tokenExpires).toISOString() : null,
     hoursLeft: state.tokenExpires ? Math.round(hoursLeft(state.tokenExpires)) : null,
     lastAttempt: state.lastAttempt ? new Date(state.lastAttempt).toISOString() : null,
-    lastResult: state.lastResult,
+    lastResult: EMAIL ? String(state.lastResult).replaceAll(EMAIL, '(your account)') : state.lastResult,
     failures: state.failures,
     paused: state.paused,
     running,
@@ -318,7 +319,8 @@ http.createServer(async (req, res) => {
   const send = (code, body) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
   if (req.url === '/status') { const s = statusView(); return send(s.ok ? 200 : 503, s); }
   if (req.url === '/run' && req.method === 'POST') {
-    if (SECRET && !secretOk(req.headers['x-f1live-secret'])) return send(401, { error: 'wrong or missing secret' });
+    if (!SECRET) return send(403, { error: 'set F1LIVE_SECRET in .env to use this' });
+    if (!secretOk(req.headers['x-f1live-secret'])) return send(401, { error: 'wrong or missing secret' });
     if (running) return send(409, { error: 'already running' });
     if (Date.now() - lastManualRun < 5 * 60 * 1000) return send(429, { error: 'wait a few minutes between manual runs' });
     lastManualRun = Date.now();

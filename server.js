@@ -22,6 +22,7 @@ import { Recorder, Player } from './lib/recorder.js';
 import { ArchiveClient, Importer, STATIC_URL } from './lib/f1archive.js';
 import { summarize } from './lib/summary.js';
 import { teammates } from './lib/teammates.js';
+import { HEADERS, StreamLimit, hostCheck, sameSite } from './lib/guard.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, 'public');
@@ -59,8 +60,8 @@ function authorized(req) {
   const b = crypto.createHash('sha256').update(SECRET).digest();
   return crypto.timingSafeEqual(a, b);
 }
-let token = (process.env.F1TV_TOKEN || '').trim() || null;
-try { token = (await fs.readFile(TOKEN_FILE, 'utf8')).trim() || token; } catch {}
+let token = extractToken(process.env.F1TV_TOKEN);
+try { token = extractToken(await fs.readFile(TOKEN_FILE, 'utf8')) || token; } catch {}
 const META_FILE = path.join(DATA, 'f1tv-token-meta.json');
 let tokenMeta = {};
 try { tokenMeta = JSON.parse(await fs.readFile(META_FILE, 'utf8')); } catch {}
@@ -152,7 +153,9 @@ async function keepLast(st, hi) {
 const MAX_CLIENT_QUEUE = 8 * 1024 * 1024;
 const clients = new Set();
 function broadcast(event, data) {
-  const msg = `${event ? `event: ${event}\n` : ''}data: ${JSON.stringify(data)}\n\n`;
+  if (!clients.size) return;
+  // As bytes, so everyone who is behind shares one copy.
+  const msg = Buffer.from(`${event ? `event: ${event}\n` : ''}data: ${JSON.stringify(data)}\n\n`);
   for (const res of clients) {
     // A device that stopped reading (asleep, out of range) would have everything queued in
     // memory for it. Let it go; the page reconnects by itself and gets a fresh start.
@@ -222,7 +225,9 @@ function archiveNow(stateJson, historyJson) {
 
 function prune() {
   const cutoff = Date.now() - BUFFER_MS;
-  while (items.length && items[0].t < cutoff) base = applyItem(base, items.shift());
+  while (items.length && items[0].t < cutoff) {
+    try { base = applyItem(base, items.shift()); } catch (e) { log('left out of the buffer:', e.message); }
+  }
 }
 setInterval(prune, 5000);
 setInterval(async () => {
@@ -345,7 +350,7 @@ function sendAudio(req, res, body) {
 // ---------- circuit outline (MultiViewer API, cached on disk) ----------
 async function circuit(key, year) {
   if (DEMO || key === '0') return demoCircuit();
-  if (!/^\d+$/.test(key) || !/^\d{4}$/.test(year)) throw new Error('bad circuit key/year');
+  if (!/^\d{1,5}$/.test(key) || !goodYear(year)) throw new Error('bad circuit key/year');
   const file = path.join(DATA, 'circuits', `${key}-${year}-v2.json`);
   try { return JSON.parse(await fs.readFile(file, 'utf8')); } catch {}
   for (const y of [Number(year), Number(year) - 1, Number(year) - 2]) {
@@ -418,6 +423,11 @@ function teammatesOf(year) {
 }
 
 // ---------- HTTP ----------
+const hosts = hostCheck(process.env.ALLOWED_HOSTS);
+const streams = new StreamLimit();
+// Formula 1 began in 1950, and next year's calendar is the furthest there is.
+const goodYear = (y) => /^\d{4}$/.test(y) && y >= 1950 && y <= new Date().getUTCFullYear() + 1;
+const isJson = (req) => /^application\/json\b/i.test(req.headers['content-type'] || '');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json' };
 
 function json(res, code, body) {
@@ -477,6 +487,9 @@ async function handle(req, res) {
   // A malformed address ("//", "/%") is the caller's mistake; it must not take the server down.
   try { url = new URL(req.url, 'http://x'); decodeURIComponent(url.pathname); }
   catch { return json(res, 400, { error: 'bad address' }); }
+  for (const [k, v] of Object.entries(HEADERS)) res.setHeader(k, v);
+  if (!hosts.ok(req.headers.host)) return json(res, 421, { error: 'This name is not in ALLOWED_HOSTS.' });
+  if (!['GET', 'HEAD'].includes(req.method) && !sameSite(req)) return json(res, 403, { error: 'Changes from another website are refused.' });
   try {
     if (url.pathname === '/healthz') return json(res, 200, { ok: true, live: live.info().status });
     if (url.pathname === '/api/status') return json(res, 200, statusView());
@@ -489,7 +502,7 @@ async function handle(req, res) {
       const span = Math.min(600000, Math.max(10000, Number(url.searchParams.get('span')) || 120000));
       let body;
       try { body = await player.window(url.searchParams.get('id'), t, span, url.searchParams.get('itemsOnly') === '1', url.searchParams.get('marks') === '1'); }
-      catch (e) { return json(res, 404, { error: e.code === 'ENOENT' ? 'no recording for this session' : e.message }); }
+      catch (e) { return json(res, e.code === 'BUSY' ? 503 : 404, { error: e.code === 'ENOENT' ? 'no recording for this session' : e.message }); }
       return await sendText(res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, body);
     }
     if (url.pathname === '/api/session') {
@@ -514,7 +527,7 @@ async function handle(req, res) {
       try { b = JSON.parse(await readBody(req)); } catch {}
       if (!importYear(b?.year) || !Array.isArray(b.paths) || !b.paths.length || b.paths.length > 200) return json(res, 400, { error: 'year and paths expected' });
       // JSON only: another website can't send that from someone's browser without asking first.
-      if (!trusted && !/^application\/json\b/i.test(req.headers['content-type'] || '')) return json(res, 415, { error: 'JSON expected' });
+      if (!isJson(req)) return json(res, 415, { error: 'JSON expected' });
       try {
         if (!trusted && await importer.anySaved(b.year, b.paths)) return json(res, 401, { error: 'Replacing a session that is saved here needs the secret.', needSecret: true });
         await importer.add(b.year, b.paths, { newOnly: !trusted });
@@ -531,13 +544,15 @@ async function handle(req, res) {
       catch (e) { return json(res, 404, { error: e.code === 'ENOENT' ? 'session not found' : e.message }); }
     }
     if (url.pathname === '/api/seen' && req.method === 'POST') {
+      if (!isJson(req)) return json(res, 415, { error: 'JSON expected' });
       let ids = [];
       try { ids = JSON.parse(await readBody(req)).ids; } catch {}
       if (!Array.isArray(ids)) return json(res, 400, { error: 'ids expected' });
+      // Only sessions that are saved here: anything else would just fill the list.
+      const fresh = ids.slice(0, 200).filter((id) => typeof id === 'string' && !Object.hasOwn(seen, id));
+      const here = fresh.length ? new Set((await archive.list()).map((s) => s.id)) : null;
       let changed = false;
-      for (const id of ids.slice(0, 200)) {
-        if (typeof id === 'string' && id.length < 200 && !seen[id]) { seen[id] = 1; changed = true; }
-      }
+      for (const id of fresh) if (here.has(id)) { seen[id] = 1; changed = true; }
       if (changed) {
         await saveSeen();
         broadcast('seen', seen);
@@ -547,7 +562,7 @@ async function handle(req, res) {
     if (url.pathname === '/api/seen') return json(res, 200, seen);
     if (url.pathname === '/api/teammates') {
       const year = url.searchParams.get('year') || String(new Date().getUTCFullYear());
-      if (!/^\d{4}$/.test(year)) return json(res, 400, { error: 'bad year' });
+      if (!goodYear(year)) return json(res, 400, { error: 'bad year' });
       try { return await json(res, 200, await teammatesOf(year)); }
       catch (e) { return json(res, 502, { error: e.message }); }
     }
@@ -558,13 +573,13 @@ async function handle(req, res) {
     }
     if (url.pathname === '/api/season') {
       const year = url.searchParams.get('year') || String(new Date().getUTCFullYear());
-      if (!/^\d{4}$/.test(year)) return json(res, 400, { error: 'bad year' });
+      if (!goodYear(year)) return json(res, 400, { error: 'bad year' });
       try { return await json(res, 200, await jolpica.season(year)); }
       catch (e) { return json(res, 502, { error: e.message }); }
     }
     if (url.pathname === '/api/results') {
       const year = url.searchParams.get('year') || '', round = url.searchParams.get('round') || '';
-      if (!/^\d{4}$/.test(year) || !/^\d{1,2}$/.test(round)) return json(res, 400, { error: 'bad year/round' });
+      if (!goodYear(year) || !/^([1-9]|[12]\d|30)$/.test(round)) return json(res, 400, { error: 'bad year/round' });
       try { return await json(res, 200, await jolpica.results(year, round, url.searchParams.get('kind') || 'race')); }
       catch (e) { return json(res, 502, { error: e.message }); }
     }
@@ -619,6 +634,9 @@ async function handle(req, res) {
       return json(res, 200, statusView());
     }
     if (url.pathname === '/api/stream') {
+      const leave = streams.take(req);
+      if (!leave) return json(res, 503, { error: 'too many live connections' });
+      res.on('close', leave);
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
       res.write(`retry: 3000\nevent: init\ndata: ${JSON.stringify({ serverNow: Date.now(), base, items, history: history.entries, status: statusView() })}\n\n`);
       clients.add(res);
@@ -641,7 +659,10 @@ async function handle(req, res) {
   }
 }
 
-server.listen(PORT, () => log(`f1 dashboard on :${PORT}${DEMO ? ' (demo mode)' : ''}; token ${token ? 'present' : 'not set'}; token changes ${SECRET ? 'need the secret' : 'are open (F1LIVE_SECRET not set)'}`));
+server.listen(PORT, () => {
+  log(`f1 dashboard on :${PORT}${DEMO ? ' (demo mode)' : ''}; token ${token ? 'present' : 'not set'}; token changes ${SECRET ? 'need the secret' : 'are open (F1LIVE_SECRET not set)'}`);
+  if (!hosts.on) log('ALLOWED_HOSTS is not set: the page answers to any name (see README, Security)');
+});
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, async () => {
     try {

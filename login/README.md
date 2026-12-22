@@ -39,8 +39,7 @@ minutes, because it downloads a headless Chromium.
 ## Check and renew
 
     curl -s localhost:3081/status           # 200 when the token is valid, 503 when not
-    curl -s -X POST localhost:3081/run      # sign in and send a token now
-    curl -s -X POST -H "X-F1Live-Secret: $SECRET" localhost:3081/run   # when F1LIVE_SECRET is set
+    curl -s -X POST -H "X-F1Live-Secret: $SECRET" localhost:3081/run   # sign in and send a token now (needs F1LIVE_SECRET in .env)
 
 Manual runs are limited to one every few minutes. A monitor on `http://<server-ip>:3081/status`
 (Uptime Kuma or similar) goes red when the token has expired or renewal keeps failing, so you
@@ -66,7 +65,7 @@ Set these in `docker-compose.yml`:
 ## Troubleshooting
 
 - **"F1 showed a bot check (captcha)"**: F1 wants proof you're human. Paste a token by hand
-  this time, then `curl -X POST localhost:3081/run` later.
+  this time, and try `/run` again later.
 - **"F1 rejected the sign-in"**: check the email and password in `.env`, then run
   `sudo docker compose up -d` and `/run` again.
 - **"couldn't find the sign-in form"**: F1 has probably changed its sign-in page. Look at
