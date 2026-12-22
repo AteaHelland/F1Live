@@ -135,6 +135,7 @@
       <section class="card rc-card" id="rcCard">
         <div class="card-head"><h2>Race control</h2></div>
         <div id="penList" class="pen-list" hidden></div>
+        <div id="delList" class="pen-list" hidden></div>
         <ol id="rc" class="rc"></ol>
       </section>
       <section class="card radio-card" id="radioCard">
@@ -165,10 +166,11 @@
     <form method="dialog" class="settings-inner">
       <div class="card-head"><h2>Sessions</h2><button class="icon-btn" value="close" aria-label="Close">✕</button></div>
       <div class="field">
-        <button type="button" id="sessionsLive" class="chip-btn ses-live">● Live feed</button>
-        <span class="hint">Every session is saved in its own folder as it runs. Pick one to look back at it; its drivers and data stay separate from the live feed. Sessions marked ● were recorded and can be replayed.</span>
+        <div class="ses-top"><button type="button" id="sessionsLive" class="chip-btn ses-live">● Live feed</button><button type="button" id="importBtn" class="chip-btn">Import past sessions</button></div>
+        <span class="hint" id="sessionsHint">Every session is saved in its own folder as it runs. Pick one to look back at it; its drivers and data stay separate from the live feed. Sessions marked ● were recorded and can be replayed.</span>
       </div>
       <div id="sessionsList" class="ses-list"></div>
+      <div id="importBox" class="imp" hidden></div>
     </form>
   </dialog>
 

@@ -19,6 +19,7 @@ import { Jolpica } from './lib/jolpica.js';
 import { buildIcs } from './lib/ics.js';
 import { Archive } from './lib/archive.js';
 import { Recorder, Player } from './lib/recorder.js';
+import { ArchiveClient, Importer, STATIC_URL } from './lib/f1archive.js';
 import { summarize } from './lib/summary.js';
 import { teammates } from './lib/teammates.js';
 
@@ -41,6 +42,7 @@ const DEMO = process.env.DEMO === '1';
 const LIVE_ALWAYS = process.env.LIVE_ALWAYS === '1';
 const BUFFER_MS = Number(process.env.BUFFER_SECONDS || 150) * 1000;
 const LIVETIMING_URL = process.env.LIVETIMING_URL || 'https://livetiming.formula1.com/signalrcore';
+const LIVETIMING_STATIC_URL = process.env.LIVETIMING_STATIC_URL || STATIC_URL;
 const JOLPICA_URL = process.env.JOLPICA_URL || 'https://api.jolpi.ca/ergast/f1';
 
 await fs.mkdir(path.join(DATA, 'circuits'), { recursive: true });
@@ -259,6 +261,58 @@ const jolpica = new Jolpica({ dataDir: DATA, base: JOLPICA_URL });
 await tick();
 setInterval(() => tick().catch((e) => log('schedule check failed:', e.message)), 60000);
 
+// ---------- F1's archive: importing past sessions, team radio clips ----------
+const f1archive = new ArchiveClient({ base: LIVETIMING_STATIC_URL, getToken: () => token });
+const calendars = new Map(); // year → { at, races }, for seasons the schedule doesn't hold
+async function racesOf(year) {
+  const now = schedule.races.filter((r) => r.season === year);
+  if (now.length) return now;
+  const hit = calendars.get(year);
+  if (hit && Date.now() - hit.at < 6 * 3600000) return hit.races;
+  // Round numbers name the folders, so no calendar means no import rather than a wrong name.
+  const races = await schedule.fetchSeason(year).catch((e) => { throw new Error(`couldn't get the ${year} calendar from Jolpica (${e.message}); try again in a while`); });
+  calendars.set(year, { at: Date.now(), races });
+  return races;
+}
+const importer = DEMO ? null : new Importer({
+  archive, client: f1archive, racesOf, leadMin: RECORD_LEAD, log,
+  busy: () => windowOpen && !LIVE_ALWAYS,
+  onSaved: (id) => { player.cache.delete(id); broadcast('sessions', { saved: id }); },
+});
+const FIRST_ARCHIVE_YEAR = 2019; // the first season with the soft/medium/hard names
+async function importView(year) {
+  const top = new Date().getUTCFullYear();
+  const years = [];
+  for (let y = top; y >= FIRST_ARCHIVE_YEAR; y--) years.push(y);
+  let sessions = await importer.view(year || top);
+  if (!year && !sessions.length) sessions = await importer.view(year = top - 1); // before the first test
+  return { year: year || top, years, sessions, job: importer.status() };
+}
+// Team radio clips are in the same archive, which wants the token: the server fetches them, so the
+// token never reaches the browser. The last ones are kept, for seeking and playing again.
+const clips = new Map();
+async function radioClip(p) {
+  if (!/^\d{4}\/[^?#\\]+\.mp3$/.test(p) || p.split('/').some((x) => !x || x === '..' || x === '.')) return null;
+  if (!clips.has(p)) {
+    const body = await f1archive.get(p, 20000);
+    if (!body) return null;
+    clips.set(p, body);
+    while (clips.size > 20) clips.delete(clips.keys().next().value);
+  }
+  return clips.get(p);
+}
+// Safari only plays audio from servers that answer range requests.
+function sendAudio(req, res, body) {
+  const headers = { 'Content-Type': 'audio/mpeg', 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, max-age=86400' };
+  const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+  if (!m || (!m[1] && !m[2])) { res.writeHead(200, { ...headers, 'Content-Length': body.length }); return res.end(body); }
+  const from = m[1] ? Number(m[1]) : Math.max(0, body.length - Number(m[2]));
+  const to = Math.min(body.length - 1, m[1] && m[2] ? Number(m[2]) : body.length - 1);
+  if (from > to) { res.writeHead(416, { 'Content-Range': `bytes */${body.length}` }); return res.end(); }
+  res.writeHead(206, { ...headers, 'Content-Range': `bytes ${from}-${to}/${body.length}`, 'Content-Length': to - from + 1 });
+  res.end(body.subarray(from, to + 1));
+}
+
 // ---------- circuit outline (MultiViewer API, cached on disk) ----------
 async function circuit(key, year) {
   if (DEMO || key === '0') return demoCircuit();
@@ -407,6 +461,29 @@ async function handle(req, res) {
     if (url.pathname === '/api/session') {
       try { return await json(res, 200, await archive.load(url.searchParams.get('id'))); }
       catch (e) { return json(res, 404, { error: e.code === 'ENOENT' ? 'session not found' : e.message }); }
+    }
+    if (url.pathname === '/api/import/status') return json(res, 200, importer?.status() || { active: false, finished: [], queued: [] });
+    if (url.pathname === '/api/import') {
+      if (!importer) return json(res, 400, { error: 'Not in demo mode.' });
+      if (req.method === 'GET') {
+        const y = url.searchParams.get('year');
+        if (y && !(/^\d{4}$/.test(y) && Number(y) >= FIRST_ARCHIVE_YEAR && Number(y) <= new Date().getUTCFullYear())) return json(res, 400, { error: 'bad year' });
+        try { return await json(res, 200, await importView(y ? Number(y) : null)); }
+        catch (e) { return json(res, 502, { error: e.message }); }
+      }
+      if (!authorized(req)) return json(res, 401, { error: 'Wrong or missing secret.', needSecret: true });
+      if (req.method === 'DELETE') { importer.cancel(); return json(res, 200, importer.status()); }
+      if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' });
+      let b = {};
+      try { b = JSON.parse(await readBody(req)); } catch {}
+      if (!Number.isInteger(b?.year) || !Array.isArray(b.paths) || !b.paths.length || b.paths.length > 200) return json(res, 400, { error: 'year and paths expected' });
+      try { await importer.add(b.year, b.paths); } catch (e) { return json(res, 502, { error: e.message }); }
+      return json(res, 202, importer.status());
+    }
+    if (url.pathname === '/api/radio') {
+      let clip;
+      try { clip = await radioClip(url.searchParams.get('p') || ''); } catch (e) { return json(res, 502, { error: e.message }); }
+      return clip ? sendAudio(req, res, clip) : json(res, 404, { error: 'no such clip' });
     }
     if (url.pathname === '/api/summary') {
       try { return await json(res, 200, await summaryOf(url.searchParams.get('id'))); }

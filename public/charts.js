@@ -31,7 +31,7 @@ export function strategyChart(rows, { totalLaps, currentLap }) {
         const laps = x.to - x.from;
         const letter = COMPOUND_LETTER[x.compound] || '?';
         const live = i === last && !r.out;
-        const tip = `${r.tla} · stint ${i + 1}: ${x.compound.toLowerCase()}${x.fresh ? '' : ' (used set)'} · laps ${x.from + 1}–${x.to}${live ? ' so far' : ''} (${laps} lap${laps === 1 ? '' : 's'})`;
+        const tip = `${r.tla} · stint ${i + 1}: ${x.compound.toLowerCase()}${x.fresh ? '' : ' (used set)'} · laps ${x.from + 1}–${x.to}${live ? ' so far' : ''} (${laps} lap${laps === 1 ? '' : 's'})${x.stop ? ` · then a ${x.stop} stop` : ''}`;
         return `<span class="st-stint c-${esc(x.compound)}${x.fresh ? '' : ' used'}${live ? ' live' : ''}" style="left:${pct(x.from)};width:calc(${pct(laps)} - 2px)" data-tip="${esc(tip)}"><span>${laps >= Math.max(4, maxLap / 9) ? `${letter} ${laps}` : laps >= Math.max(2, maxLap / 16) ? letter : ''}</span></span>`;
       }).join('')}</div>
     </div>`;

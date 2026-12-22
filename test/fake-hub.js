@@ -85,6 +85,8 @@ server.on('upgrade', (req, socket) => {
         if (m.protocol) { socket.write(frame('{}' + RS)); continue; }
         if (m.type === 1 && m.target === 'Subscribe') {
           const topics = m.arguments[0];
+          // FAKE_REFUSE=<topic>: the hub says no to any subscription that includes it
+          if (topics.includes(process.env.FAKE_REFUSE)) { send({ type: 3, invocationId: m.invocationId, error: 'not allowed' }); continue; }
           const snap = fakeInfo(sim.rawSnapshot());
           const result = {};
           for (const t of topics) {

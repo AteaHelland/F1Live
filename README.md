@@ -98,7 +98,12 @@ The replay bar on its own: ![Replay markers](docs/screenshots/14-replay-markers.
   ghost marker on the map for your favourite. The pit loss is a typical value per circuit,
   reduced under a safety car or VSC, and can be set by hand in ⚙ settings
 - The pit ghost on the track map can be hidden in ⚙ settings (the "If pit" column always shows)
-- Pit stop log: every stop with lap, tyre change and time in the pit lane
+- Pit stop log: every stop with lap, tyre change, time standing still and time in the pit lane
+- Overtakes per driver in races, from F1's own log. F1 doesn't document what it counts, so every
+  entry is checked against the timing (did that driver gain a place within 15 seconds?), and the
+  numbers are only shown when most of them match
+- Deleted laps: a time taken away for track limits is struck through in the timing tower, race
+  control lists them all, and in races each driver's count shows next to their name (TL)
 - Speed traps: each driver's best speed at the intermediate points, finish line and speed trap
 - Head-to-head: any two drivers side by side, with sectors and the gap between them lap by lap
 - Your own layout: tap the layout button next to ⚙ to move cards, hide them and pick 1–5 columns.
@@ -164,6 +169,15 @@ everything is shown. The list of watched sessions is kept on the server
 the setting itself stays per device. Recordings are kept for
 the last `RECORD_WEEKENDS` weekends (default 3, `0` keeps all); older sessions keep their folder
 for looking back, just without the replay. `RECORD=0` turns recording off.
+
+**Importing past sessions.** F1 keeps finished sessions in an archive. ⟲ → **Import past sessions**
+lists a season; pick sessions and they're downloaded and turned into the same recording as if the
+dashboard had run at the time, car positions and telemetry included. That also repairs a recording
+made while the F1 TV token had run out (marked `!`): F1's copy takes its place, but never one
+without car positions over one that has them. It needs a valid F1 TV token, waits while a session is
+live, and asks for `F1LIVE_SECRET` if one is set. Imported sessions aren't touched by
+`RECORD_WEEKENDS`; to remove one, delete its folder under `data/sessions`. A race takes in the
+region of 10 MB.
 
 A new session always starts from a clean slate: when F1 moves on to the next session, the one
 before is saved to its folder, the page is cleared, and the dashboard reconnects for a full
@@ -326,7 +340,7 @@ never written to the report.
 - Live timing: livetiming.formula1.com (unofficial)
 - Race calendar, standings and results: api.jolpi.ca (Ergast-compatible)
 - Pre-season testing, and the first race's dates until Jolpica has the new season: F1's calendar page (formula1.com/en/racing/<year>)
-- Team radio clips: played straight from livetiming.formula1.com
+- Past sessions and team radio clips: F1's archive on livetiming.formula1.com/static (wants the F1 TV token, so the server fetches them)
 - Track outlines: MultiViewer's public circuit API
 
 ## Keep secrets out of git

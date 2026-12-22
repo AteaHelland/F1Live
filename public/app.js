@@ -1,4 +1,5 @@
 import { applyItem, clone, deepMerge, list, sessionKey, stintRanges } from './merge.js';
+import { deletedLaps } from './tracklimits.js';
 import { titleFight, RACE_PTS, SPRINT_PTS } from './title.js';
 import { strategyChart, raceTrace, positionChart, sparkline, teleTrace, lapChart, COMPOUND_LETTER } from './charts.js';
 
@@ -83,7 +84,7 @@ function connect() {
   if (es) es.close();
   es = new EventSource('api/stream');
   es.addEventListener('seen', (e) => mergeSeen(JSON.parse(e.data)));
-  es.addEventListener('sessions', () => { sessionList = null; dirty = true; if ($('sessions').open) openSessions(); });
+  es.addEventListener('sessions', () => { sessionList = null; dirty = true; if ($('sessions').open && $('importBox').hidden) openSessions(); });
   es.addEventListener('init', (e) => {
     const d = JSON.parse(e.data);
     offset = d.serverNow - Date.now();
@@ -270,6 +271,7 @@ function summaryHtml(s) {
   if (d.kind === 'race') {
     parts.push(`<span class="sm-item">🏆 ${d.top.map((x, i) => `${i ? `<span class="muted">${i + 1}</span> ` : ''}${sumDrv(x)}`).join(' ')}</span>`);
     if (d.fastest) parts.push(`<span class="sm-item"><span class="muted">Fastest lap</span> ${sumDrv(d.fastest)} ${esc(d.fastest.time)}</span>`);
+    if (d.stop) parts.push(`<span class="sm-item"><span class="muted">Fastest stop</span> ${sumDrv(d.stop)} ${esc(d.stop.time)} s</span>`);
     if (d.gainer) parts.push(`<span class="sm-item"><span class="muted">Biggest gainer</span> ${sumDrv(d.gainer)} <span class="gain-up">▲${d.gainer.places}</span> <span class="muted">P${d.gainer.grid} → P${d.gainer.pos}</span></span>`);
     const n = (k, one, many) => (d[k] ? `${d[k]} ${d[k] === 1 ? one : many}` : '');
     const ev = [n('sc', 'safety car', 'safety cars'), n('vsc', 'VSC', 'VSCs'), n('red', 'red flag', 'red flags'), n('retired', 'retirement', 'retirements')].filter(Boolean);
@@ -327,7 +329,7 @@ function renderHome() {
   // Saved sessions by weekend, newest weekend first, sessions in running order.
   const weekends = [];
   for (const s of sessionList || []) {
-    const k = `${s.year}|${s.round}|${s.circuit}`;
+    const k = weekendKey(s);
     let w = weekends.find((x) => x.k === k);
     if (!w) weekends.push(w = { k, s, list: [] });
     w.list.push(s);
@@ -382,8 +384,9 @@ function resetView() {
   queue = [];
   teleBuf.clear();
   posMem.clear();
-  insReset(); teleOptsKey = ''; ghostKey = ''; rcKey = null; radioKey = ''; penKey = ''; flagKey = '';
+  insReset(); teleOptsKey = ''; ghostKey = ''; rcKey = null; radioKey = ''; penKey = ''; delKey = ''; flagKey = '';
   penCache = { key: '', list: [] };
+  delCache = { key: '', laps: [], flagged: new Set() };
   dirty = true;
 }
 async function openArchive(id) {
@@ -604,7 +607,10 @@ function backToLive() {
   connect();
 }
 const weekendLabel = (s) => `${s.testing ? 'Testing · ' : s.round ? `R${s.round} · ` : ''}${s.circuit}`;
+// Sessions of one weekend. A year can have several tests at one circuit: those go by week.
+const weekendKey = (s) => `${s.year}|${s.round}|${s.circuit}${s.testing ? `|${Math.floor((Date.parse(s.start) / 86400000 + 3) / 7)}` : ''}`;
 async function openSessions() {
+  showImport(false);
   const box = $('sessionsList');
   if (!sessionList) {
     box.innerHTML = '<div class="empty small">Loading…</div>';
@@ -614,7 +620,7 @@ async function openSessions() {
   }
   const weekends = new Map(); // "year|round|circuit" → { label, meeting, year, sessions }
   for (const s of sessionList) {
-    const k = `${s.year}|${s.round}|${s.circuit}`;
+    const k = weekendKey(s);
     if (!weekends.has(k)) weekends.set(k, { year: s.year, label: weekendLabel(s), meeting: s.meeting, sessions: [] });
     weekends.get(k).sessions.push(s);
   }
@@ -628,6 +634,123 @@ async function openSessions() {
   $('sessionsLive').classList.toggle('on', !viewing);
   if (!$('sessions').open) $('sessions').showModal();
 }
+
+// ---------- importing past sessions from F1's archive ----------
+let imp = { year: null, years: [], sessions: null, job: null, error: null, picked: new Set(), loading: false };
+let impTimer = null;
+function showImport(on) {
+  $('importBox').hidden = !on;
+  $('sessionsList').hidden = on;
+  $('sessionsHint').hidden = on;
+  $('importBtn').classList.toggle('on', on);
+  if (!on) { clearTimeout(impTimer); impTimer = null; }
+}
+async function openImport(year = imp.year) {
+  if (!$('sessions').open) await openSessions();
+  showImport(true);
+  if (year !== imp.year) { imp.sessions = null; imp.picked.clear(); }
+  imp.year = year;
+  imp.loading = true;
+  imp.error = null;
+  renderImport();
+  try {
+    const d = await getJson(`api/import${year ? `?year=${year}` : ''}`);
+    if (imp.year !== year) return; // another year was picked meanwhile
+    Object.assign(imp, { year: d.year, years: d.years, sessions: d.sessions, job: d.job });
+    for (const p of imp.picked) if (!d.sessions.some((s) => s.path === p)) imp.picked.delete(p);
+  } catch (e) { if (imp.year === year) imp.error = e.message; }
+  imp.loading = false;
+  renderImport();
+  if (imp.job?.active) watchImport();
+}
+// Follow a running import while the window is open.
+function watchImport() {
+  clearTimeout(impTimer);
+  impTimer = setTimeout(async () => {
+    if (!$('sessions').open || $('importBox').hidden) return;
+    const done = imp.job?.finished?.length || 0;
+    try { imp.job = await getJson('api/import/status'); } catch {}
+    if ((imp.job?.finished?.length || 0) !== done || !imp.job?.active) { sessionList = null; dirty = true; }
+    if (imp.job?.active) { renderImport(); watchImport(); } else openImport();
+  }, 1500);
+}
+const IMP_HAS = {
+  recorded: ['rec', 'recorded here'], nopos: ['nopos', 'recorded here without car positions'],
+  imported: ['have', 'imported'], saved: ['', 'only the final results are saved here'], none: ['', 'not saved here'],
+};
+function renderImport() {
+  const box = $('importBox');
+  const { sessions, job, picked } = imp;
+  const busy = new Set([job?.current?.path, ...(job?.queued || []).map((q) => q.path)].filter(Boolean));
+  const wk = new Map();
+  for (const s of sessions || []) {
+    const k = `${s.meeting}|${s.testing ? Math.floor((Date.parse(s.start) / 86400000 + 3) / 7) : s.round}`;
+    if (!wk.has(k)) wk.set(k, { s, list: [] });
+    wk.get(k).list.push(s);
+  }
+  const nopos = (sessions || []).filter((s) => s.has === 'nopos');
+  const races = (sessions || []).filter((s) => ['R', 'S'].includes(s.code) && ['none', 'saved', 'nopos'].includes(s.has));
+  const chip = (s) => {
+    const [cls, what] = IMP_HAS[s.has];
+    const on = picked.has(s.path);
+    return `<button type="button" class="chip-btn ${cls}${on ? ' picked' : ''}${busy.has(s.path) ? ' busy' : ''}" data-imp="${esc(s.path)}" aria-pressed="${on}"${busy.has(s.path) ? ' disabled' : ''} title="${esc(`${s.name} · ${fmtDay.format(new Date(s.start))} · ${what}`)}">${esc(s.code)}</button>`;
+  };
+  const list = imp.error ? `<div class="empty small">Couldn't read F1's archive: ${esc(imp.error)}</div>`
+    : !sessions ? '<div class="empty small">Reading F1\'s archive…</div>'
+    : !sessions.length ? `<div class="empty small">F1 has no finished sessions for ${esc(imp.year)} yet.</div>`
+    : [...wk.values()].reverse().map((w) => `<div class="ses-wk"><div class="ses-wk-name"><b>${esc(w.s.testing ? `Testing · ${w.s.place}` : `${w.s.round ? `R${w.s.round} · ` : ''}${w.s.place}`)}</b><span>${esc(w.s.meeting)}</span></div><div class="ses-chips">${w.list.map(chip).join('')}</div></div>`).join('');
+  const quick = [
+    races.length ? `<button type="button" class="btn sm" data-imp-pick="races">Pick all races (${races.length})</button>` : '',
+    nopos.length ? `<button type="button" class="btn sm" data-imp-pick="nopos">Pick those without car positions (${nopos.length})</button>` : '',
+  ].join('');
+  const replace = (sessions || []).filter((s) => picked.has(s.path) && ['recorded', 'nopos'].includes(s.has)).length;
+  let foot = '';
+  if (job?.active) {
+    const left = job.queued.length;
+    foot += `<div class="imp-now"><b>${job.waiting ? 'Waiting until the live session is over' : esc(job.current ? `${job.current.label}: ${job.current.step}` : 'Next one…')}</b>${left ? `<span class="muted">${left} more after this</span>` : ''}</div>
+      <div class="imp-bar"><span style="width:${job.current?.pct || 0}%"></span></div>`;
+  }
+  const failed = (job?.finished || []).filter((f) => !f.ok && f.error !== 'stopped'), fine = (job?.finished || []).filter((f) => f.ok);
+  if (fine.length) foot += `<p class="hint">Imported: ${fine.map((f) => `${esc(f.label)}${f.positions ? '' : ' (F1 has no car positions for it)'}`).join(', ')}.</p>`;
+  if (failed.length) foot += `<p class="hint imp-err">${failed.map((f) => `${esc(f.label)}: ${esc(f.error)}`).join('<br>')}</p>`;
+  if (imp.msg) foot += `<p class="hint imp-err">${esc(imp.msg)}</p>`;
+  if (replace) foot += `<p class="hint">${replace === 1 ? 'One of these has' : `${replace} of these have`} a recording here already. F1's copy takes its place.</p>`;
+  foot += `<div class="row"><button type="button" class="btn primary" data-imp-go${picked.size ? '' : ' disabled'}>${picked.size ? `Import ${picked.size} session${picked.size === 1 ? '' : 's'}` : 'Pick sessions to import'}</button>${job?.active ? '<button type="button" class="btn" data-imp-stop>Stop</button>' : picked.size ? '<button type="button" class="btn" data-imp-clear>Clear</button>' : ''}</div>`;
+  const top = `<div class="imp-top"><select class="sel" id="impYear" aria-label="Season">${(imp.years.length ? imp.years : [imp.year || new Date().getFullYear()]).map((y) => `<option value="${y}"${y === imp.year ? ' selected' : ''}>${y}</option>`).join('')}</select>
+      <span class="hint">From F1's archive. An imported session replays like your own recordings and stays until you delete its folder.</span></div>
+    ${quick ? `<div class="imp-quick">${quick}</div>` : ''}
+    <div class="imp-key"><span><i class="k-rec">●</i> recorded here</span><span><i class="k-nopos">!</i> no car positions</span><span><i class="k-have">✓</i> imported</span></div>`;
+  // The list keeps its scroll position while progress ticks along underneath.
+  const at = box.querySelector('.imp-list')?.scrollTop || 0;
+  box.innerHTML = `${top}<div class="imp-list${imp.loading && sessions ? ' dim' : ''}">${list}</div><div class="imp-foot">${foot}</div>`;
+  box.querySelector('.imp-list').scrollTop = at;
+}
+$('importBtn').addEventListener('click', () => { if ($('importBox').hidden) openImport(); else openSessions(); });
+$('importBox').addEventListener('change', (e) => { if (e.target.id === 'impYear') openImport(Number(e.target.value)); });
+$('importBox').addEventListener('click', async (e) => {
+  imp.msg = null;
+  const c = e.target.closest('[data-imp]');
+  if (c) { const p = c.dataset.imp; if (!imp.picked.delete(p)) imp.picked.add(p); return renderImport(); }
+  const pick = e.target.closest('[data-imp-pick]');
+  if (pick) {
+    for (const s of imp.sessions) if (pick.dataset.impPick === 'nopos' ? s.has === 'nopos' : ['R', 'S'].includes(s.code) && ['none', 'saved', 'nopos'].includes(s.has)) imp.picked.add(s.path);
+    return renderImport();
+  }
+  if (e.target.closest('[data-imp-clear]')) { imp.picked.clear(); return renderImport(); }
+  const go = e.target.closest('[data-imp-go]'), stop = e.target.closest('[data-imp-stop]');
+  if (!go && !stop) return;
+  (go || stop).disabled = true;
+  try {
+    const res = await tokenFetch(go ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ year: imp.year, paths: [...imp.picked] }) } : { method: 'DELETE' }, 'api/import');
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || `HTTP ${res.status}`);
+    imp.job = d;
+    if (go) imp.picked.clear();
+    if (d.active) watchImport();
+  } catch (err) { imp.msg = err.message; }
+  renderImport();
+});
+document.addEventListener('click', (e) => { if (e.target.closest('[data-open-import]')) openImport(); });
 
 async function loadSchedule() {
   try {
@@ -1115,6 +1238,45 @@ function penBadge(num) {
 // minute after F1 confirms them, then drop off the list.
 const PEN_LINGER = 60000;
 const penGone = (p) => ['served', 'withdrawn'].includes(p.status) && p.doneAt && shownNow() - parseUtc(p.doneAt).getTime() > PEN_LINGER;
+// ---------- deleted laps ----------
+let delCache = { key: '', laps: [], flagged: new Set() };
+function deleted() {
+  const msgs = list(state.RaceControlMessages?.Messages);
+  const key = `${sessionKey(state)}|${msgs.length}|${msgs[msgs.length - 1]?.Utc || ''}`;
+  if (delCache.key !== key) delCache = { key, ...deletedLaps(msgs) };
+  return delCache;
+}
+// Is this time one the driver had taken away? (F1 leaves it under Last.)
+const isDeleted = (num, time) => Boolean(time) && deleted().laps.some((l) => l.car === num && l.time === time);
+// Races: laps lost to track limits, next to the driver. The third brings a black-and-white flag,
+// one more a penalty.
+function limitBadge(num) {
+  const d = deleted();
+  const n = d.laps.filter((l) => l.car === num && l.limits).length, flagged = d.flagged.has(num);
+  if (!n && !flagged) return '';
+  return `<span class="tl-n${flagged || n >= 3 ? ' hot' : ''}" title="${n} lap${n === 1 ? '' : 's'} deleted for track limits${flagged ? ' · black-and-white flag shown' : ''}">TL${n || ''}${flagged ? '⚑' : ''}</span>`;
+}
+let delKey = '';
+function renderDeleted() {
+  const el = $('delList');
+  const { laps, flagged } = deleted();
+  const key = `${delCache.key}|${laps.length}|${flagged.size}|${DL()[laps[0]?.car]?.Tla}`;
+  if (key === delKey) return;
+  delKey = key;
+  el.hidden = !laps.length;
+  if (!laps.length) { el.innerHTML = ''; return; }
+  const by = new Map();
+  for (const l of laps) by.set(l.car, (by.get(l.car) || 0) + 1);
+  const who = [...by].sort((a, b) => b[1] - a[1]);
+  el.innerHTML = `<div class="pen-h"><span>Deleted laps</span><span class="muted">${laps.length} in total${flagged.size ? ' · ⚑ black-and-white flag' : ''}</span></div>
+    <div class="del-who">${who.map(([n, c]) => `<span class="del-chip${flagged.has(n) ? ' hot' : ''}"><span class="bar" style="background:${colorOf(n)}"></span><b>${esc(tlaOf(n))}</b> ${c}${flagged.has(n) ? ' ⚑' : ''}</span>`).join('')}</div>
+    ${laps.slice(-3).reverse().map((l) => `<div class="pen-row del-row">
+      <span class="when">${l.at ? fmtTime.format(parseUtc(l.at)) : ''}</span>
+      <span class="pen-who"><span class="bar" style="background:${colorOf(l.car)}"></span><b>${esc(tlaOf(l.car))}</b></span>
+      <span class="pen-what">${l.time ? `<s>${esc(l.time)}</s>` : 'Lap'}<span class="muted">${l.limits ? '' : ` · ${esc(sentence(l.reason))}`}${l.turns.length ? ` · turn ${esc(l.turns.join(' and '))}` : ''}${l.lap ? ` · lap ${l.lap}` : ''}</span></span>
+    </div>`).join('')}`;
+}
+
 let penKey = '';
 function renderPenalties() {
   const el = $('penList');
@@ -1279,10 +1441,10 @@ function renderTower() {
       <td class="c-vis"><button type="button" class="vis${mapHidden.has(d.Tla || num) ? ' off' : ''}" data-vis="${esc(d.Tla || num)}" aria-pressed="${!mapHidden.has(d.Tla || num)}" aria-label="${mapHidden.has(d.Tla || num) ? 'Show' : 'Hide'} ${esc(d.Tla || num)} on the map">${mapHidden.has(d.Tla || num) ? EYE_OFF : EYE_ON}</button></td>
       <td class="c-pos">${esc(pg ? pg[num].pos : l.Position || '')}</td>
       <td class="c-gain"${gain ? ` title="Started P${gain.grid}"` : ''}>${gainHtml(gain)}</td>
-      <td class="c-drv"><span class="drv"><span class="bar" style="background:#${esc(d.TeamColour || '666')}"></span><span class="num">${esc(num)}</span><span class="tla">${esc(d.Tla || num)}</span>${penBadge(num)}<span class="team">${esc(d.TeamName || '')}</span></span></td>
+      <td class="c-drv"><span class="drv"><span class="bar" style="background:#${esc(d.TeamColour || '666')}"></span><span class="num">${esc(num)}</span><span class="tla">${esc(d.Tla || num)}</span>${penBadge(num)}${kind === 'race' ? limitBadge(num) : ''}<span class="team">${esc(d.TeamName || '')}</span></span></td>
       <td class="c-gap${leadCls(gap)}">${out ? `<span class="badge out">${l.KnockedOut && q ? esc(koPart(l, q)) : 'OUT'}</span>` : esc(gap)}</td>
       <td class="c-int${leadCls(int)}">${out ? '' : esc(int)}</td>
-      <td class="c-last ${lastCls}">${esc(last.Value || '')}</td>
+      <td class="c-last ${isDeleted(num, last.Value) ? 't-del" title="Lap deleted' : lastCls}">${esc(last.Value || '')}</td>
       <td class="c-best${bestCls}"${bestCls ? ' title="Fastest lap"' : ''}>${esc(best || '')}</td>
       <td class="c-sec">${secCell(secs[0])}</td>
       <td class="c-sec">${secCell(secs[1])}</td>
@@ -1637,14 +1799,18 @@ function renderGhost(entries) {
 // finds out whether F1 accepts it once it's connected during a session, so "not confirmed yet"
 // between sessions isn't the same as "no sign-in".
 function authNote(what, waiting, btnClass) {
-  const add = (label) => `<button type="button"${btnClass ? ` class="${btnClass}"` : ''} data-open-settings>${label}</button>`;
+  const btn = (attr, label) => `<button type="button"${btnClass ? ` class="${btnClass}"` : ''} ${attr}>${label}</button>`;
+  const add = (label) => btn('data-open-settings', label);
   const live = status?.live || {};
   const tok = status?.token || {};
   // A saved session or replay only has what F1 sent while it was recorded, whatever the
   // token is now. F1 sends no positions or telemetry without a valid F1 TV token.
   if (viewing) {
     if (replay && replay.loading) return 'Loading the recording…';
-    return `This recording has no ${what.toLowerCase()} here. F1 only sends ${what === 'Telemetry' ? 'it' : 'them'} with a valid F1 TV token, so the token had most likely run out when this session was recorded.`;
+    // Telemetry is drawn from what has just played, so there is none right after a jump.
+    if (what === 'Telemetry' && replay && !replay.playing && state.Position?.Entries) return 'Telemetry shows while the replay plays.';
+    if (viewing.imported) return `F1's archive has no ${what.toLowerCase()} here.`;
+    return `This recording has no ${what.toLowerCase()} here. F1 only sends ${what === 'Telemetry' ? 'it' : 'them'} with a valid F1 TV token, so the token had most likely run out when this session was recorded. · ${btn('data-open-import', 'Import F1\'s copy')}`;
   }
   if (live.positionEnabled || status?.demo) return waiting;
   if (!tok.present) return `${what} need${what.endsWith('s') ? '' : 's'} your F1 TV sign-in · ${add('Add it')}`;
@@ -1698,7 +1864,7 @@ let playing = null;
 function radioUrl(c) {
   const p = state.SessionInfo?.Path || '';
   if (p.startsWith('demo')) return `api/demo-radio.wav?clip=${encodeURIComponent(c.Path)}`;
-  return `https://livetiming.formula1.com/static/${p}${c.Path}`;
+  return `api/radio?p=${encodeURIComponent(`${p}${c.Path}`)}`;
 }
 
 const audio = $('radioAudio');
@@ -1728,11 +1894,16 @@ const INS_HELP = {
 <li><b>A dot</b> marks where a driver retired.</li>
 <li><b>Shaded bands</b> are a safety car, virtual safety car or red flag.</li></ul>
 <p class="muted">Hover or tap a lap to see the order then, with places gained ▲ or lost ▼ since the start. Builds up while the dashboard runs on the server.</p>`,
-  pits: `<p>Every pit stop in this race, newest first: the lap, which stop it was for that driver, the tyres before → after, and the time in the pit lane.</p>
-<ul><li><b>Pit lane time</b> runs from pit entry to pit exit. It includes driving the pit lane at the speed limit, so 20–25 seconds is normal and it depends on the track. Compare drivers in the same race, not between races.</li>
+  pits: `<p>Every pit stop in this race, newest first: the lap, which stop it was for that driver, the tyres before → after, the time standing still and the time in the pit lane.</p>
+<ul><li><b>Stopped</b> is how long the car stood still in the box: 2 to 3 seconds is a good stop. A time penalty served at the stop is part of it.</li>
+<li><b>Pit lane time</b> runs from pit entry to pit exit. It includes driving the pit lane at the speed limit, so 20–25 seconds is normal and it depends on the track. Compare drivers in the same race, not between races.</li>
 <li><b>Purple</b> is the quickest stop so far. One that's a few seconds slower than the rest usually means a slow wheel change or being held for traffic.</li>
 <li><b>"used"</b> means the new set had laps on it already (often from qualifying).</li></ul>
 <p class="muted">Only races and sprints have pit stops worth tracking, so this card is hidden in practice and qualifying.</p>`,
+  overtakes: `<p>How many overtakes F1 has logged for each driver in this race, and when they came.</p>
+<ul><li><b>The line</b> runs from the start of the race to now, with a tick for every overtake. A cluster early on is the opening laps; one later is usually a driver on fresh tyres coming through.</li>
+<li><b>Many overtakes, few places gained</b> (compare ▲▼) means passing the same cars again after stops, or swapping places back and forth.</li></ul>
+<p class="muted">F1 doesn't explain what this feed counts, so the dashboard checks every entry against the timing: did that driver gain a place within 15 seconds? The line under the table says how many did. If most don't, the numbers aren't shown.</p>`,
   battles: `<p>Every car within one second of the car ahead, which in F1 means close enough to attack.</p>
 <ul><li><b>Left</b> is the chaser, <b>right</b> the car ahead, each with their tyre and its age in laps. Fresher tyres on the chaser usually mean an overtake is coming.</li>
 <li><b>The trend</b> (closing / holding / dropping back) is how the gap changed per lap over the last few laps.</li>
@@ -1770,6 +1941,7 @@ const INS = [
   { id: 'trace', label: 'Race trace', group: 'race', when: 'race', help: INS_HELP.trace, render: () => renderTrace() },
   { id: 'positions', label: 'Lap chart', group: 'race', when: 'race', help: INS_HELP.positions, render: () => renderPositions() },
   { id: 'pits', label: 'Pit stops', group: 'race', when: 'race', help: INS_HELP.pits, render: () => renderPits() },
+  { id: 'overtakes', label: 'Overtakes', group: 'race', when: 'race', help: INS_HELP.overtakes, render: () => renderOvertakes() },
   { id: 'battles', label: 'Battles', group: 'drivers', when: 'race', help: INS_HELP.battles, render: () => renderBattles() },
   { id: 'pace', label: 'Stint pace', group: 'drivers', when: 'noQuali', help: INS_HELP.pace, render: () => renderPace() },
   { id: 'speeds', label: 'Speeds', group: 'drivers', when: 'any', help: INS_HELP.speeds, render: () => renderSpeeds() },
@@ -1885,7 +2057,7 @@ function renderStrategy() {
   const fnum = favNum();
   const rows = order.map(([num, l]) => ({
     num, pos: isPracticeView() ? order.findIndex(([n]) => n === num) + 1 : l.Position, tla: tlaOf(num), color: colorOf(num), fav: num === fnum,
-    out: Boolean(l.Retired || l.Stopped), ranges: stintRanges(app[num]?.Stints),
+    out: Boolean(l.Retired || l.Stopped), ranges: withStops(num, stintRanges(app[num]?.Stints)),
   })).filter((r) => r.ranges.length);
   const lc = state.LapCount || {};
   const key = `st|${JSON.stringify(rows)}|${lc.CurrentLap}|${lc.TotalLaps}`;
@@ -2316,11 +2488,41 @@ function renderResults() {
 // ---------- pit stops ----------
 const tyreChip = (c) => (c ? `<span class="tyre"><span class="t ${esc(c)}"><span>${COMPOUND_LETTER[c] || '?'}</span></span></span>` : '');
 
+// F1's own list of stops: standing-still and pit lane time per stop, oldest first.
+function stopsOf(num) {
+  return list(state.PitStopSeries?.PitTimes?.[num]).map((x) => ({
+    n: num, t: x.Timestamp ? parseUtc(x.Timestamp).getTime() : 0, lap: Number(x.PitStop?.Lap) || 0,
+    box: Number(x.PitStop?.PitStopTime) || 0, dur: Number(x.PitStop?.PitLaneTime) || 0,
+  })).filter((s) => s.lap && (s.box || s.dur));
+}
+// Under a red flag the cars wait in the pit lane, so a "stop" can last many minutes.
+const stopText = (v) => (!v ? '' : v < 60 ? `${v.toFixed(1)} s` : `${Math.floor(v / 60)}:${String(Math.floor(v % 60)).padStart(2, '0')} min`);
+// The stint a stop on this lap ended (its index), if one ended within two laps of it.
+function stintBefore(ranges, lap) {
+  let i = -1, best = 2.5;
+  ranges.slice(0, -1).forEach((r, k) => { const d = Math.abs(r.to - lap); if (d < best) { best = d; i = k; } });
+  return i;
+}
+function withStops(num, ranges) {
+  if (isRaceSession()) for (const s of stopsOf(num)) { const i = stintBefore(ranges, s.lap); if (i >= 0 && s.box) ranges[i].stop = stopText(s.box); }
+  return ranges;
+}
+
 function renderPits() {
-  const pits = shownHist().filter((e) => e.k === 'pit');
+  const race = isRaceSession();
+  // The history has the pit lane time of every stop; F1's list adds the time standing still.
+  const pits = shownHist().filter((e) => e.k === 'pit').map((p) => ({ ...p }));
+  for (const n of race ? Object.keys(state.PitStopSeries?.PitTimes || {}) : []) {
+    for (const s of stopsOf(n)) {
+      const same = pits.find((p) => p.n === n && Math.abs(p.lap - s.lap) <= 1 && !p.box);
+      if (same) Object.assign(same, { box: s.box, dur: s.dur || same.dur }); else pits.push(s);
+    }
+  }
+  pits.sort((a, b) => a.t - b.t);
   const app = state.TimingAppData?.Lines || {};
   const fnum = favNum();
-  const key = `pits|${pits.length}|${fnum}|${JSON.stringify(Object.keys(app).map((n) => list(app[n]?.Stints).length))}`;
+  const boxes = pits.some((p) => p.box);
+  const key = `pits|${pits.length}|${pits.filter((p) => p.box).length}|${fnum}|${JSON.stringify(Object.keys(app).map((n) => list(app[n]?.Stints).length))}`;
   if (!pits.length) {
     return setBody(key, '', `<div class="empty">${isRaceSession() ? 'No pit stops yet.' : 'Pit stops are logged during races and sprints.'}</div>`);
   }
@@ -2334,16 +2536,57 @@ function renderPits() {
     return { ...p, stop: count[p.n], from: ranges[i]?.compound, to: ranges[i + 1]?.compound, fresh: ranges[i + 1]?.fresh };
   });
   const fastest = Math.min(...rows.map((r) => r.dur).filter((d) => d > 0));
+  const fastBox = Math.min(...rows.map((r) => r.box).filter((d) => d > 0));
   const html = `<div class="table-wrap"><table class="tbl">
-    <thead><tr><th class="num-c">Lap</th><th>Driver</th><th class="num-c">Stop</th><th>Tyres</th><th class="num-c">Pit lane</th></tr></thead>
+    <thead><tr><th class="num-c">Lap</th><th>Driver</th><th class="num-c stop-n">Stop</th><th>Tyres</th>${boxes ? '<th class="num-c">Stopped</th>' : ''}<th class="num-c">Pit lane</th></tr></thead>
     <tbody>${rows.slice().reverse().map((r) => `<tr class="${r.n === fnum ? 'fav' : ''}">
       <td class="num-c b">${r.lap}</td>
       <td><span class="drv"><span class="bar" style="background:${colorOf(r.n)}"></span><span class="tla">${esc(tlaOf(r.n))}</span></span></td>
-      <td class="num-c muted">${r.stop}</td>
+      <td class="num-c muted stop-n">${r.stop}</td>
       <td><span class="tyre-change">${tyreChip(r.from)}${r.to ? `<span class="arrow">→</span>${tyreChip(r.to)}${r.fresh === false ? '<span class="used">used</span>' : ''}` : ''}</span></td>
-      <td class="num-c b${r.dur === fastest ? ' t-ob' : ''}">${r.dur ? `${r.dur.toFixed(1)} s` : ''}</td>
+      ${boxes ? `<td class="num-c b${r.box === fastBox ? ' t-ob' : ''}">${stopText(r.box)}</td>` : ''}
+      <td class="num-c${boxes ? '' : ' b'}${r.dur === fastest ? ' t-ob' : ''}">${stopText(r.dur)}</td>
     </tr>`).join('')}</tbody></table></div>
-    <p class="hint chart-note">Pit lane: time from pit entry to pit exit; the quickest is purple. Newest first.</p>`;
+    <p class="hint chart-note">${boxes ? 'Stopped: time standing still in the box, penalties included. ' : ''}Pit lane: time from pit entry to pit exit; the quickest is purple. Newest first.</p>`;
+  setBody(key, '', html);
+}
+
+// ---------- overtakes ----------
+// F1's log of overtakes, each checked by the server against the timing (see lib/history.js).
+const OT_MIN_SHARE = 0.5; // below this the feed is counting something else
+// Entries say how many ("count"), or number them 1, 2, 3…: then the last one is the total.
+function overtakeTotal(entries) {
+  const c = entries.map((e) => e.c);
+  return c.length > 1 && c.every((x, i) => x === i + 1) ? c.length : c.reduce((a, b) => a + b, 0);
+}
+function renderOvertakes() {
+  if (!isRaceSession()) return setBody('ot|none', '', '<div class="empty">Overtakes are counted in races and sprints.</div>');
+  const h = shownHist();
+  const ot = h.filter((e) => e.k === 'ot').sort((a, b) => a.t - b.t);
+  const order = runningOrder();
+  const fnum = favNum();
+  const key = `ot|${ot.length}|${fnum}|${order.map(([n, l]) => `${n}${l.Position}`).join()}|${Math.round(shownNow() / 60000)}`;
+  if (key === insKey) return;
+  if (!ot.length) return setBody(key, '', '<div class="empty">No overtakes logged yet. Recordings made by an older version of the dashboard don\'t have them; importing F1\'s copy (⟲ → Import past sessions) adds them.</div>');
+  const judged = ot.filter((e) => e.ok != null), good = judged.filter((e) => e.ok).length;
+  const checked = judged.length ? `${good} of ${judged.length} came with a gained place in the timing.` : '';
+  if (judged.length >= 10 && good / judged.length < OT_MIN_SHARE) {
+    return setBody(key, '', `<div class="empty">F1 logged ${ot.length} entries, but only ${good} of the ${judged.length} checked came with a gained place. This feed doesn't look like overtakes, so it isn't shown as such.</div>`);
+  }
+  const by = {};
+  for (const e of ot) (by[e.n] ||= []).push(e);
+  const rows = order.map(([n, l]) => ({ n, l, list: by[n] || [], total: overtakeTotal(by[n] || []) })).sort((a, b) => b.total - a.total || Number(a.l.Position) - Number(b.l.Position));
+  const from = h.find((e) => e.k === 'lap')?.t - 100000 || ot[0].t, start = Math.min(from, ot[0].t), end = Math.max(ot[ot.length - 1].t, Math.min(shownNow(), h.filter((e) => e.k === 'lap').pop()?.t || 0));
+  const x = (t) => (((t - start) / Math.max(1, end - start)) * 100).toFixed(1);
+  const html = `<div class="table-wrap"><table class="tbl ot">
+    <thead><tr><th>Driver</th><th class="num-c">Overtakes</th><th class="ot-line-h">Start → now</th><th class="num-c">Places</th></tr></thead>
+    <tbody>${rows.map((r) => `<tr class="${r.n === fnum ? 'fav' : ''}">
+      <td><span class="drv"><span class="bar" style="background:${colorOf(r.n)}"></span><span class="tla">${esc(tlaOf(r.n))}</span></span></td>
+      <td class="num-c b">${r.total || '<span class="muted">0</span>'}</td>
+      <td class="ot-line"><span>${r.list.map((e) => `<i style="left:${x(e.t)}%;background:${colorOf(r.n)}"></i>`).join('')}</span></td>
+      <td class="num-c">${gainHtml(gainOf(r.n, r.l)) || '<span class="muted">out</span>'}</td>
+    </tr>`).join('')}</tbody></table></div>
+    <p class="hint chart-note">Counted by F1: ${rows.reduce((a, r) => a + r.total, 0)} in all. ${checked} Places: won or lost since the start.</p>`;
   setBody(key, '', html);
 }
 
@@ -2614,6 +2857,7 @@ function renderH2H() {
     ['Avg last 5', fmt(avg5(ta)), fmt(avg5(tb))],
     ['Tyre', tyre(a), tyre(b)],
     ...(race ? [['Pit stops', esc(la.NumberOfPitStops ?? 0), esc(lb.NumberOfPitStops ?? 0)]] : []),
+    ...(race && (stopsOf(a).length || stopsOf(b).length) ? [['Time stopped', ...[a, b].map((n) => esc(stopsOf(n).map((s) => stopText(s.box)).filter(Boolean).join(', ') || '–'))]] : []),
   ];
   const head = (n) => `<span class="drv"><span class="bar" style="background:${colorOf(n)}"></span><span class="tla">${esc(tlaOf(n))}</span><span class="team">${esc(DL()[n]?.TeamName || '')}</span></span>`;
   const statTable = `<table class="tbl h2h-tbl"><thead><tr><th></th><th>${head(a)}</th><th>${head(b)}</th></tr></thead>
@@ -3145,7 +3389,7 @@ async function tokenFetch(opts, url = 'api/token') {
     const secret = savedSecret();
     const res = await fetch(url, { ...opts, headers: { ...(opts.headers || {}), ...(secret ? { 'X-F1Live-Secret': secret } : {}) } });
     if (res.status !== 401 || attempt) return res;
-    const typed = prompt('This dashboard needs its secret to change the token:');
+    const typed = prompt('This dashboard needs its secret for this:');
     if (!typed) return res;
     try { localStorage.setItem('f1live-secret', typed.trim()); } catch {}
   }
@@ -3641,7 +3885,7 @@ applyLayout();
 // Each part renders on its own: an error in one card is reported and the rest keep updating.
 const PARTS = [
   ['front page', renderHome], ['header', renderHeader], ['header', renderNext], ['next race weekend', renderWeekend], ['timing', renderTower],
-  ['track map', renderMap], ['telemetry', renderTele], ['race control', renderRC], ['penalties', renderPenalties], ['team radio', renderRadio],
+  ['track map', renderMap], ['telemetry', renderTele], ['race control', renderRC], ['penalties', renderPenalties], ['deleted laps', renderDeleted], ['team radio', renderRadio],
   ['insights', renderInsights], ['replay', renderReplay], ['settings', () => { if ($('settings').open) { renderSettings(); renderSpoilState(); } }],
   ['spoiler-free', spoilerTick],
 ];
