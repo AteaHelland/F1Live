@@ -5,8 +5,8 @@
 //   BLACK AND WHITE FLAG FOR CAR 2 (SAR) - TRACK LIMITS
 export function parseDeleted(text) {
   const m = String(text || '').toUpperCase().replace(/\s+/g, ' ').trim();
-  const flag = /^BLACK AND WHITE FLAG FOR CAR (\d+)\b.*TRACK LIMITS/.exec(m);
-  if (flag) return { kind: 'flag', car: flag[1] };
+  const flag = /^BLACK AND WHITE FLAG FOR CAR (\d+)\b(?: \([^)]*\))?(?: ?- ?(.+?))?(?: \([\d:]+\))?$/.exec(m);
+  if (flag) return { kind: 'flag', car: flag[1], reason: flag[2] || '' };
   const x = /^(?:FIA STEWARDS: )?CAR (\d+) \([^)]*\) (?:TIME (\d+:\d\d\.\d{3})|LAP)\b(.*)$/.exec(m);
   if (!x) return null;
   const [, car, time = '', rest] = x;
@@ -20,14 +20,15 @@ export function parseDeleted(text) {
   };
 }
 
-// messages: [{ Utc, Message }] in order → { laps: [...], flagged: Set of car numbers }. A lap
-// deleted at two corners is one lap; a reinstated one is left out.
+// messages: [{ Utc, Message }] in order → { laps: [...], flagged: car number → the reasons
+// for its black-and-white flags, whatever they were for }. A lap deleted at two corners is one
+// lap; a reinstated one is left out.
 export function deletedLaps(messages) {
-  const laps = [], flagged = new Set();
+  const laps = [], flagged = new Map();
   for (const msg of messages) {
     const d = parseDeleted(msg.Message);
     if (!d) continue;
-    if (d.kind === 'flag') { flagged.add(d.car); continue; }
+    if (d.kind === 'flag') { flagged.set(d.car, [...(flagged.get(d.car) || []), d.reason]); continue; }
     if (d.kind === 'back') {
       for (let i = laps.length - 1; i >= 0; i--) {
         if (laps[i].car === d.car && (!d.time || laps[i].time === d.time)) { laps.splice(i, 1); break; }

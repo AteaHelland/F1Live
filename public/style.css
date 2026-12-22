@@ -881,12 +881,11 @@ body.drag-on, body.drag-on * { cursor: grabbing !important; user-select: none; -
 
 /* ---------- deleted laps ---------- */
 .c-last.t-del { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--orange); }
-.tl-n { flex: none; font-size: 11px; font-weight: 700; padding: 0 5px; border-radius: 4px; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; cursor: help; }
-.tl-n.hot { border-color: var(--orange); color: var(--orange); }
+/* the black-and-white flag: split corner to corner, with a rim so the black half shows */
+.bw, .rc .flag.BLACK-AND-WHITE { display: inline-block; flex: none; width: 15px; height: 11px; border-radius: 2px; background: linear-gradient(to bottom right, #fff calc(50% - .5px), #000 calc(50% + .5px)); box-shadow: 0 0 0 1px #8a93a0; vertical-align: -1px; }
 .del-who { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 2px 16px 6px; font-size: 14px; }
 .del-chip { display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
 .del-chip .bar { width: 4px; height: 14px; border-radius: 2px; }
-.del-chip.hot { color: var(--orange); }
 .pen-row.del-row { grid-template-columns: 46px 56px minmax(0, 1fr); }
 .del-row s { text-decoration-color: var(--orange); font-variant-numeric: tabular-nums; }
 @media (max-width: 640px) { .del-who { padding: 2px 12px 6px; } .pen-row.del-row { grid-template-columns: 40px 48px minmax(0, 1fr); } }

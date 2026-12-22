@@ -102,8 +102,9 @@ The replay bar on its own: ![Replay markers](docs/screenshots/14-replay-markers.
 - Overtakes on track per driver in races, worked out from the order in the timing. The opening lap,
   pit stops, breakdowns, safety cars and red flags are left out. F1's own overtake feed isn't used:
   it logs every place gained, whatever the reason
-- Deleted laps: a time taken away for track limits is struck through in the timing tower, race
-  control lists them all, and in races each driver's count shows next to their name (TL)
+- Deleted laps: a time taken away for track limits is struck through in the timing tower, and race
+  control lists them all
+- A small black-and-white flag next to a driver who has been shown one (the reason is in race control)
 - Speed traps: each driver's best speed at the intermediate points, finish line and speed trap
 - Head-to-head: any two drivers side by side, with sectors and the gap between them lap by lap
 - Your own layout: tap the layout button next to ⚙ to move cards, hide them and pick 1–5 columns.

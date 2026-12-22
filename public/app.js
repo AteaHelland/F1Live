@@ -386,7 +386,7 @@ function resetView() {
   posMem.clear();
   insReset(); teleOptsKey = ''; ghostKey = ''; rcKey = null; radioKey = ''; penKey = ''; delKey = ''; flagKey = '';
   penCache = { key: '', list: [] };
-  delCache = { key: '', laps: [], flagged: new Set() };
+  delCache = { key: '', laps: [], flagged: new Map() };
   dirty = true;
 }
 async function openArchive(id) {
@@ -1239,7 +1239,7 @@ function penBadge(num) {
 const PEN_LINGER = 60000;
 const penGone = (p) => ['served', 'withdrawn'].includes(p.status) && p.doneAt && shownNow() - parseUtc(p.doneAt).getTime() > PEN_LINGER;
 // ---------- deleted laps ----------
-let delCache = { key: '', laps: [], flagged: new Set() };
+let delCache = { key: '', laps: [], flagged: new Map() };
 function deleted() {
   const msgs = list(state.RaceControlMessages?.Messages);
   const key = `${sessionKey(state)}|${msgs.length}|${msgs[msgs.length - 1]?.Utc || ''}`;
@@ -1248,13 +1248,12 @@ function deleted() {
 }
 // Is this time one the driver had taken away? (F1 leaves it under Last.)
 const isDeleted = (num, time) => Boolean(time) && deleted().laps.some((l) => l.car === num && l.time === time);
-// Races: laps lost to track limits, next to the driver. The third brings a black-and-white flag,
-// one more a penalty.
-function limitBadge(num) {
-  const d = deleted();
-  const n = d.laps.filter((l) => l.car === num && l.limits).length, flagged = d.flagged.has(num);
-  if (!n && !flagged) return '';
-  return `<span class="tl-n${flagged || n >= 3 ? ' hot' : ''}" title="${n} lap${n === 1 ? '' : 's'} deleted for track limits${flagged ? ' · black-and-white flag shown' : ''}">TL${n || ''}${flagged ? '⚑' : ''}</span>`;
+// A small black-and-white flag next to a driver who has been shown one, whatever it was for.
+function warnBadge(num) {
+  const why = deleted().flagged.get(num);
+  if (!why) return '';
+  const text = `Black-and-white flag${why.some(Boolean) ? `: ${why.filter(Boolean).map((r) => r.toLowerCase()).join('; ')}` : ''}`;
+  return `<span class="bw" role="img" title="${esc(text)}" aria-label="${esc(text)}"></span>`;
 }
 let delKey = '';
 function renderDeleted() {
@@ -1268,8 +1267,9 @@ function renderDeleted() {
   const by = new Map();
   for (const l of laps) by.set(l.car, (by.get(l.car) || 0) + 1);
   const who = [...by].sort((a, b) => b[1] - a[1]);
-  el.innerHTML = `<div class="pen-h"><span>Deleted laps</span><span class="muted">${laps.length} in total${flagged.size ? ' · ⚑ black-and-white flag' : ''}</span></div>
-    <div class="del-who">${who.map(([n, c]) => `<span class="del-chip${flagged.has(n) ? ' hot' : ''}"><span class="bar" style="background:${colorOf(n)}"></span><b>${esc(tlaOf(n))}</b> ${c}${flagged.has(n) ? ' ⚑' : ''}</span>`).join('')}</div>
+  const warned = (n) => (flagged.get(n) || []).some((r) => /TRACK LIMITS/.test(r)); // for this, not something else
+  el.innerHTML = `<div class="pen-h"><span>Deleted laps</span><span class="muted">${laps.length} in total${who.some(([n]) => warned(n)) ? ' · <span class="bw"></span> warned for it' : ''}</span></div>
+    <div class="del-who">${who.map(([n, c]) => `<span class="del-chip"><span class="bar" style="background:${colorOf(n)}"></span><b>${esc(tlaOf(n))}</b> ${c}${warned(n) ? ' <span class="bw"></span>' : ''}</span>`).join('')}</div>
     ${laps.slice(-3).reverse().map((l) => `<div class="pen-row del-row">
       <span class="when">${l.at ? fmtTime.format(parseUtc(l.at)) : ''}</span>
       <span class="pen-who"><span class="bar" style="background:${colorOf(l.car)}"></span><b>${esc(tlaOf(l.car))}</b></span>
@@ -1441,7 +1441,7 @@ function renderTower() {
       <td class="c-vis"><button type="button" class="vis${mapHidden.has(d.Tla || num) ? ' off' : ''}" data-vis="${esc(d.Tla || num)}" aria-pressed="${!mapHidden.has(d.Tla || num)}" aria-label="${mapHidden.has(d.Tla || num) ? 'Show' : 'Hide'} ${esc(d.Tla || num)} on the map">${mapHidden.has(d.Tla || num) ? EYE_OFF : EYE_ON}</button></td>
       <td class="c-pos">${esc(pg ? pg[num].pos : l.Position || '')}</td>
       <td class="c-gain"${gain ? ` title="Started P${gain.grid}"` : ''}>${gainHtml(gain)}</td>
-      <td class="c-drv"><span class="drv"><span class="bar" style="background:#${esc(d.TeamColour || '666')}"></span><span class="num">${esc(num)}</span><span class="tla">${esc(d.Tla || num)}</span>${penBadge(num)}${kind === 'race' ? limitBadge(num) : ''}<span class="team">${esc(d.TeamName || '')}</span></span></td>
+      <td class="c-drv"><span class="drv"><span class="bar" style="background:#${esc(d.TeamColour || '666')}"></span><span class="num">${esc(num)}</span><span class="tla">${esc(d.Tla || num)}</span>${penBadge(num)}${warnBadge(num)}<span class="team">${esc(d.TeamName || '')}</span></span></td>
       <td class="c-gap${leadCls(gap)}">${out ? `<span class="badge out">${l.KnockedOut && q ? esc(koPart(l, q)) : 'OUT'}</span>` : esc(gap)}</td>
       <td class="c-int${leadCls(int)}">${out ? '' : esc(int)}</td>
       <td class="c-last ${isDeleted(num, last.Value) ? 't-del" title="Lap deleted' : lastCls}">${esc(last.Value || '')}</td>
