@@ -26,6 +26,10 @@ These show the built-in demo (`DEMO=1`), which uses made-up teams and drivers.
 | Tyre strategy | Battles and undercut watch |
 | ![Stint pace](docs/screenshots/06-stint-pace.png) | ![Saved sessions](docs/screenshots/09-saved-sessions.png) |
 | Stint pace per set of tyres | Saved sessions by weekend (● = can be replayed) |
+| ![Pit stops](docs/screenshots/27-pit-stops.png) | ![Overtakes](docs/screenshots/28-overtakes.png) |
+| Pit stops: time standing still and time in the pit lane | Overtakes on track, per driver and lap |
+| ![Importing past sessions](docs/screenshots/30-import.png) | ![Pre-season testing](docs/screenshots/31-testing.png) |
+| Importing past sessions from F1's archive | Front page before pre-season testing |
 | ![Phone: front page](docs/screenshots/11-phone-front-page.png) | ![Phone: live race](docs/screenshots/12-phone-live.png) |
 | On a phone: front page | On a phone: live race |
 
@@ -43,7 +47,9 @@ The replay bar on its own: ![Replay markers](docs/screenshots/14-replay-markers.
 | ![How this works](docs/screenshots/23-beta-help.png) | ![Dragging a card in Beta](docs/screenshots/24-beta-arrange.png) |
 | Beta: "how this works" on each insight card | Beta arranging: drag and drop, eye to hide |
 | ![Phone: Beta view](docs/screenshots/25-phone-beta.png) | ![Sync with TV](docs/screenshots/26-sync.png) |
-| On a phone: Beta in qualifying | |
+| On a phone: Beta in qualifying | Sync with TV: measuring the broadcast delay |
+| ![Phone: pit stops](docs/screenshots/29-phone-pit-stops.png) | |
+| On a phone: pit stops | |
 
 ## What it shows
 
