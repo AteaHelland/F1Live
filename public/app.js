@@ -3566,9 +3566,11 @@ const DEFAULT_NARROW = { cols: [['towerCard', 'mapCard', 'teleCard', 'rcCard', '
 // Beta has its own layouts, so arranging there leaves the Standard view as it was. Cards that
 // don't apply to the session hide by themselves, so nothing starts out hidden.
 const DEFAULT_WIDE_BETA = { cols: [['towerCard', 'ins-strategy', 'ins-trace', 'ins-positions', 'ins-battles', 'ins-h2h', 'ins-pace', 'insCard'],
-  ['mapCard', 'teleCard', 'rcCard', 'radioCard', 'ins-pits', 'ins-speeds', 'ins-standings', 'ins-results', 'weekendCard']], hidden: [] };
+  ['mapCard', 'teleCard', 'rcCard', 'radioCard', 'ins-pits', 'ins-overtakes', 'ins-speeds', 'ins-standings', 'ins-results', 'weekendCard']], hidden: [] };
 const DEFAULT_NARROW_BETA = { cols: [['towerCard', 'mapCard', 'teleCard', 'rcCard', 'radioCard', 'ins-strategy', 'ins-battles', 'ins-trace', 'ins-positions',
-  'ins-pits', 'ins-pace', 'ins-h2h', 'ins-speeds', 'ins-standings', 'ins-results', 'weekendCard', 'insCard']], hidden: [] };
+  'ins-pits', 'ins-overtakes', 'ins-pace', 'ins-h2h', 'ins-speeds', 'ins-standings', 'ins-results', 'weekendCard', 'insCard']], hidden: [] };
+// A card missing from a layout has no place on the page and stops arranging halfway.
+for (const d of [DEFAULT_WIDE_BETA, DEFAULT_NARROW_BETA]) d.cols[d.cols.length - 1].push(...Object.keys(CARDS).filter((id) => !d.cols.flat().includes(id)));
 const narrowMQ = window.matchMedia('(max-width: 980px)');
 let editing = false;
 let cardHeights = {}; // measured before arranging, when the cards are collapsed to title bars
