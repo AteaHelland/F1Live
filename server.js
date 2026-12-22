@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
 import { LiveTimingClient } from './lib/livetiming.js';
-import { Schedule, inLiveWindow } from './lib/schedule.js';
+import { Schedule, inLiveWindow, raceDay } from './lib/schedule.js';
 import { testingOn } from './lib/f1calendar.js';
 import { DemoClient, demoCircuit, demoSchedule, demoStandings, demoRadioWav } from './lib/demo.js';
 import { applyItem, clone, sessionKey } from './public/merge.js';
@@ -17,7 +17,7 @@ import { Renewer, RENEW_URL } from './lib/renew.js';
 import { History } from './lib/history.js';
 import { Jolpica } from './lib/jolpica.js';
 import { buildIcs } from './lib/ics.js';
-import { Archive } from './lib/archive.js';
+import { Archive, startUtc } from './lib/archive.js';
 import { Recorder, Player } from './lib/recorder.js';
 import { ArchiveClient, Importer, STATIC_URL } from './lib/f1archive.js';
 import { summarize } from './lib/summary.js';
@@ -141,6 +141,13 @@ const HISTORY_FILE = path.join(DATA, 'last-history.json');
 let saved = null;
 try { saved = JSON.parse(await fs.readFile(HISTORY_FILE, 'utf8')); } catch {}
 const history = new History(saved);
+// Written aside and swapped in, so a power cut can't leave half a file.
+async function keepLast(st, hi) {
+  for (const [file, body] of [[LAST_FILE, st], [HISTORY_FILE, hi]]) {
+    await fs.writeFile(`${file}.tmp`, body);
+    await fs.rename(`${file}.tmp`, file);
+  }
+}
 
 const MAX_CLIENT_QUEUE = 8 * 1024 * 1024;
 const clients = new Set();
@@ -157,6 +164,7 @@ function broadcast(event, data) {
 // A new session starts with a clean slate: the one before is saved to its own folder and
 // nothing of it (drivers, laps, messages) carries over.
 let restartedFor = null;
+let settled = null; // the session that is over and saved as it ended
 let listedKey = null;
 // When timing or car data last arrived: the page shows its front page once a session has
 // been quiet for a while.
@@ -176,7 +184,7 @@ function push(item) {
     }
   }
   if (item.kind === 'snap' && prevKey && sessionKey(item.data) !== prevKey) {
-    archiveNow(JSON.stringify(latest), JSON.stringify(history));
+    if (prevKey !== settled) archiveNow(JSON.stringify(latest), JSON.stringify(history));
     items = [];   // the delay buffer must not replay the old session on top of the new one
     base = {};
   }
@@ -222,9 +230,12 @@ setInterval(async () => {
   dirty = false;
   try {
     const st = JSON.stringify(latest), hi = JSON.stringify(history);
-    await fs.writeFile(LAST_FILE, st);
-    await fs.writeFile(HISTORY_FILE, hi);
-    if (!DEMO) await archiveNow(st, hi);
+    await keepLast(st, hi);
+    if (DEMO) return;
+    // Once a session is over and saved, "Inactive" is the next one coming in ahead of its name.
+    const key = sessionKey(latest), status = latest.SessionStatus?.Status;
+    if (key && key === settled && status === 'Inactive') return;
+    if (await archiveNow(st, hi)) settled = ['Finished', 'Finalised', 'Ends'].includes(status) ? key : null;
   } catch (e) { log('save failed', e.message); }
 }, 60000);
 
@@ -241,9 +252,19 @@ function statusView() {
   return { build: BUILD, lastActivityAt, demo: DEMO, liveWindow: windowOpen, live: live.info(), token: tokenInfo(), secretConfigured: Boolean(SECRET), bufferSeconds: BUFFER_MS / 1000 };
 }
 
+// A session that runs late keeps the window open past its slot: while it's under way, or still
+// waiting to start, for up to eight hours from its scheduled start.
+function runningLate(now = Date.now()) {
+  if (!windowOpen) return false;
+  const start = startUtc(latest.SessionInfo), status = latest.SessionStatus?.Status;
+  if (start == null || now < start || now - start > 8 * 3600000) return false;
+  if (status === 'Inactive' || status === 'Aborted') return live.info().status === 'connected'; // little is sent meanwhile
+  return status === 'Started' && now - lastActivityAt < 30 * 60000;
+}
+const scheduledNow = () => inLiveWindow(schedule.races) || testingOn(schedule.testing) || runningLate();
 async function tick() {
   if (!DEMO) await schedule.refresh();
-  const open = DEMO || LIVE_ALWAYS || inLiveWindow(schedule.races) || testingOn(schedule.testing);
+  const open = DEMO || LIVE_ALWAYS || scheduledNow() || raceDay(schedule.races);
   if (open !== windowOpen) {
     windowOpen = open;
     log(open ? 'session window open — connecting to live timing' : 'session window closed — disconnecting');
@@ -254,6 +275,11 @@ async function tick() {
 await schedule.load(); // demo mode still uses the real calendar for the .ics feed
 // The session kept from before this start (or before this version) gets its folder too.
 if (!DEMO && sessionKey(latest)) {
+  if (!saved) { // unreadable or gone: carry on from what the session's folder has
+    const s = (await archive.list()).find((x) => x.key === sessionKey(latest));
+    const d = s && await archive.load(s.id).catch(() => null);
+    if (d?.history?.entries) { history.restore(d.history); log(`history of ${s.id} taken from its folder`); }
+  }
   const dir = await archiveNow(JSON.stringify(latest), JSON.stringify(history));
   if (dir) log(`last session kept in sessions/${dir.split(path.sep).join('/')}`);
 }
@@ -276,15 +302,17 @@ async function racesOf(year) {
 }
 const importer = DEMO ? null : new Importer({
   archive, client: f1archive, racesOf, leadMin: RECORD_LEAD, log,
-  busy: () => windowOpen && !LIVE_ALWAYS,
+  busy: () => !LIVE_ALWAYS && scheduledNow(),
   onSaved: (id) => { player.cache.delete(id); broadcast('sessions', { saved: id }); },
 });
+importer?.clean().catch(() => {});
 const FIRST_ARCHIVE_YEAR = 2019; // the first season with the soft/medium/hard names
 async function importView(year) {
   const top = new Date().getUTCFullYear();
   const years = [];
   for (let y = top; y >= FIRST_ARCHIVE_YEAR; y--) years.push(y);
-  let sessions = await importer.view(year || top);
+  // Before the season's first test F1 may not have the new year at all, and may say so in any way.
+  let sessions = await importer.view(year || top).catch((e) => { if (year) throw e; return []; });
   if (!year && !sessions.length) sessions = await importer.view(year = top - 1); // before the first test
   return { year: year || top, years, sessions, job: importer.status() };
 }
@@ -338,6 +366,11 @@ async function circuit(key, year) {
 const SEEN_FILE = path.join(DATA, 'seen.json');
 let seen = {};
 try { seen = JSON.parse(await fs.readFile(SEEN_FILE, 'utf8')) || {}; } catch {}
+let seenSaving = Promise.resolve(); // one write at a time, and never a half-written file
+const saveSeen = () => (seenSaving = seenSaving.catch(() => {}).then(async () => {
+  await fs.writeFile(`${SEEN_FILE}.tmp`, JSON.stringify(seen));
+  await fs.rename(`${SEEN_FILE}.tmp`, SEEN_FILE);
+}));
 
 // ---------- session summaries for the front page ----------
 const summaries = new Map(); // id → { savedAt, summary }
@@ -498,7 +531,7 @@ async function handle(req, res) {
         if (typeof id === 'string' && id.length < 200 && !seen[id]) { seen[id] = 1; changed = true; }
       }
       if (changed) {
-        await fs.writeFile(SEEN_FILE, JSON.stringify(seen));
+        await saveSeen();
         broadcast('seen', seen);
       }
       return json(res, 200, seen);
@@ -605,8 +638,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, async () => {
     try {
       const st = JSON.stringify(latest), hi = JSON.stringify(history);
-      await fs.writeFile(LAST_FILE, st);
-      await fs.writeFile(HISTORY_FILE, hi);
+      await keepLast(st, hi);
       if (!DEMO) await archiveNow(st, hi);
       if (recorder) await recorder.close();
     } catch {}

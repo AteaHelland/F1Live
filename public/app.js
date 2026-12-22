@@ -74,20 +74,28 @@ let h2h = store.get('h2h', { a: '', b: '' }); // driver codes
 const resCache = new Map();
 let viewing = null;          // a saved session being looked at instead of the live feed
 let sessionList = null;      // saved sessions, for the picker
+let listFresh = false;       // fetched since this page last connected
 
 // The moment the page is "showing": server time minus the broadcast delay, or the replay clock.
 let replay = null; // { id, start, end, pos, until, playing, speed, wall, loading, gen }
 const shownNow = () => replay ? replay.pos : Date.now() + offset - delay * 1000;
 
 // ---------- data stream ----------
+let reconnectTimer = null, reconnects = 0;
 function connect() {
+  clearTimeout(reconnectTimer);
   if (es) es.close();
-  es = new EventSource('api/stream');
+  const src = es = new EventSource('api/stream');
   es.addEventListener('seen', (e) => mergeSeen(JSON.parse(e.data)));
-  es.addEventListener('sessions', () => { sessionList = null; dirty = true; if ($('sessions').open && $('importBox').hidden) openSessions(); });
+  es.addEventListener('sessions', () => loadSessionList());
   es.addEventListener('init', (e) => {
     const d = JSON.parse(e.data);
     offset = d.serverNow - Date.now();
+    reconnects = 0;
+    // This page may have been asleep for days: what it knew about sessions and the calendar is old.
+    listFresh = false;
+    loadSessionList();
+    loadSchedule();
     state = clone(d.base) || {};
     queue = d.items || [];
     buf = { base: clone(d.base) || {}, items: queue.slice() };
@@ -104,6 +112,12 @@ function connect() {
   es.onerror = () => {
     if (status) status = { ...status, live: { ...status.live, status: 'reconnecting' } };
     dirty = true;
+    // The browser retries a dropped connection by itself, but gives up for good on an error answer
+    // (the proxy's 502 while the dashboard restarts).
+    if (src === es && src.readyState === EventSource.CLOSED) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => { if (!viewing) connect(); }, Math.min(30, 3 * 2 ** reconnects++) * 1000);
+    }
   };
 }
 
@@ -197,6 +211,14 @@ function unseen() {
   return sessionList.filter((s) => s.recorded && !isPractice(s) && s.start && !seen[s.id]
     && Date.parse(s.start) < now && now - Date.parse(s.start) < SPOIL_MS && !watchingLive(s.key));
 }
+// Right after connecting, the finished session on screen may not be in the list yet. Until the list
+// is here, it counts as not watched.
+function listUnknown() {
+  if (!spoilerFree || status?.demo) return false;
+  if (!sessionList) return true;
+  const key = sessionKey(state);
+  return !listFresh && !viewing && Boolean(key) && OVER.includes(sessionStatus()) && !watchingLive(key) && !sessionList.some((s) => s.key === key);
+}
 // Mark a session watched (unless `self` is false), and every session that started before it.
 function markSeen(id, self = true) {
   const me = sessionList?.find((s) => s.id === id);
@@ -216,11 +238,12 @@ function spoilerHold() {
   const st = sessionStatus();
   if (!(st === 'Finalised' || st === 'Ends' || (st === 'Finished' && !sessionActive()))) return false;
   const key = sessionKey(state);
+  if (listUnknown()) return sessionType() !== 'Practice' && !watchingLive(key);
   return unseen().some((s) => s.key === key);
 }
 function spoilerTick() {
   if (!spoilerFree) return;
-  if (!sessionList && !sessionsLoading) loadSessionList();
+  wantSessionList();
   // Watching live: a session seen running here, with the page in view, counts as watched once it
   // finishes, and the sessions before it count as watched from then on.
   if (!viewing && hasSession() && document.visibilityState === 'visible') {
@@ -233,7 +256,8 @@ function spoilerTick() {
   }
   // Watching a replay: watched once it has played past the chequered flag (or to the end).
   const rp = replay;
-  if (rp?.start != null && rp.pos != null && !seen[rp.id]) {
+  // Not while it's still being recorded: qualifying has a flag after every part.
+  if (rp?.start != null && rp.pos != null && !seen[rp.id] && !replayGrowing(rp) && rp.marksEnd >= rp.end) {
     const flag = (rp.marks || []).filter((m) => m.k === 'flag').pop();
     if (rp.pos >= rp.end - 5000 || (flag && rp.pos >= flag.t + 20000)) markSeen(rp.id);
   }
@@ -284,6 +308,7 @@ function summaryHtml(s) {
 }
 // What covers a results or standings view, or null. `racesOnly`: qualifying doesn't spoil it.
 function spoilerCover(racesOnly) {
+  if (listUnknown()) return { key: 'sp|?', html: '<div class="empty spoiler"><span>Checking which sessions you\'ve watched…</span></div>' };
   const u = unseen().filter((s) => !racesOnly || ['R', 'S'].includes(s.code));
   if (!u.length) return null;
   return {
@@ -303,7 +328,7 @@ function renderHome() {
   document.body.classList.toggle('home-mode', on);
   $('home').hidden = !on;
   if (!on) return;
-  if (!sessionList && !sessionsLoading) loadSessionList();
+  wantSessionList();
 
   const now = Date.now();
   const wk = schedule?.next;
@@ -358,14 +383,26 @@ function renderHome() {
   if (html !== homeHtml) { homeHtml = html; $('home').innerHTML = html; }
 }
 
-let sessionsLoading = false;
-async function loadSessionList() {
-  sessionsLoading = true;
-  try { sessionList = await (await fetch('api/sessions', { cache: 'no-store' })).json(); }
-  catch { sessionList = []; }
-  sessionsLoading = false;
-  dirty = true;
+// The list on hand stays until the new one is here, so nothing that depends on it blinks.
+let sessionsLoading = null, sessionsRetryAt = 0;
+function loadSessionList() {
+  if (sessionsLoading) { sessionsLoading.again = true; return sessionsLoading.promise; }
+  const job = sessionsLoading = { again: false };
+  job.promise = (async () => {
+    try {
+      do {
+        job.again = false;
+        sessionList = await getJson('api/sessions');
+      } while (job.again); // something was saved meanwhile
+      listFresh = true;
+    } catch { sessionsRetryAt = Date.now() + 10000; }
+    sessionsLoading = null;
+    dirty = true;
+    if ($('sessions').open && $('importBox').hidden) renderSessions();
+  })();
+  return job.promise;
 }
+const wantSessionList = () => { if (!listFresh && !sessionsLoading && Date.now() > sessionsRetryAt) loadSessionList(); };
 
 $('home').addEventListener('click', (e) => {
   const show = e.target.closest('[data-sum-show]');
@@ -441,14 +478,15 @@ async function replayInit() {
     const r = await getJson(`api/replay?id=${encodeURIComponent(rp.id)}&t=0&span=10000&itemsOnly=1&marks=1`);
     if (replay !== rp) return;
     if (!r.start) throw new Error('the recording is empty');
-    Object.assign(rp, { start: r.start, end: r.end, pos: r.start, until: r.start, loading: false, marks: r.marks || [], passes: r.passes || [] });
+    Object.assign(rp, { start: r.start, end: r.end, pos: r.start, until: r.start, loading: false, marks: r.marks || [], passes: r.passes || [], marksEnd: r.end, marksAt: Date.now() });
     await replaySeek(r.start); // load the start, paused
   } catch (e) {
     if (replay !== rp) return;
     rp.loading = false;
     rp.error = e.message;
   }
-  if (rp.error && !Object.keys(state).length) state = rp.endState; // show what was saved rather than nothing
+  // Show what was saved rather than nothing, unless that gives the result away.
+  if (rp.error && !Object.keys(state).length && !listUnknown() && !unseen().some((s) => s.id === rp.id)) state = rp.endState;
   dirty = true;
 }
 
@@ -468,6 +506,7 @@ async function replaySeek(t) {
   queue = d.items || [];
   rp.pos = d.t;
   rp.until = d.until;
+  rp.end = d.end;
   rp.atEnd = false;
   rp.loading = false;
   rp.wall = performance.now();
@@ -486,6 +525,18 @@ async function replayMore() {
   } catch {}
   if (replay === rp && gen === rp.gen) rp.loading = false;
 }
+// Is this session still being recorded? Then the recording's end is close to now, and moving.
+const replayGrowing = (rp) => Date.now() + offset - rp.end < 180000;
+// Markers and overtakes for what was recorded since they were last asked for.
+async function replayMarksMore(rp) {
+  rp.marksAt = Date.now();
+  try {
+    const r = await getJson(`api/replay?id=${encodeURIComponent(rp.id)}&t=${Math.round(rp.end)}&span=10000&itemsOnly=1&marks=1`);
+    if (replay !== rp) return;
+    Object.assign(rp, { marks: r.marks || [], passes: r.passes || [], end: r.end, marksEnd: r.end });
+    dirty = true;
+  } catch {}
+}
 function replayTick() {
   const rp = replay;
   if (!rp || rp.start == null) return;
@@ -493,12 +544,15 @@ function replayTick() {
   if (rp.playing && !rp.loading) {
     rp.pos = Math.min(rp.end, rp.pos + (now - rp.wall) * rp.speed);
     if (rp.until < rp.end) rp.pos = Math.min(rp.pos, rp.until); // wait for the next part
-    if (rp.pos >= rp.end) rp.playing = false;
+    if (rp.pos >= rp.end && !replayGrowing(rp)) rp.playing = false; // else wait for more
     dirty = true;
   }
   rp.wall = now;
   if (rp.pos > rp.maxPos) rp.maxPos = rp.pos;
-  if (!rp.loading && !rp.atEnd && rp.until < rp.end && rp.until - rp.pos < 45000 * rp.speed) replayMore();
+  const low = !rp.loading && !rp.atEnd && rp.until - rp.pos < 45000 * rp.speed;
+  if (low && rp.until < rp.end) replayMore();
+  else if (low && replayGrowing(rp) && now - (rp.askedAt || 0) > 10000) { rp.askedAt = now; replayMore(); }
+  if (rp.end > rp.marksEnd && Date.now() - rp.marksAt > 30000) replayMarksMore(rp);
 }
 setInterval(replayTick, 200);
 function replayPlay() {
@@ -611,12 +665,16 @@ const weekendLabel = (s) => `${s.testing ? 'Testing · ' : s.round ? `R${s.round
 const weekendKey = (s) => `${s.year}|${s.round}|${s.circuit}${s.testing ? `|${Math.floor((Date.parse(s.start) / 86400000 + 3) / 7)}` : ''}`;
 async function openSessions() {
   showImport(false);
+  loadSessionList();
+  renderSessions();
+  if (!$('sessions').open) $('sessions').showModal();
+}
+function renderSessions() {
   const box = $('sessionsList');
+  $('sessionsLive').classList.toggle('on', !viewing);
   if (!sessionList) {
-    box.innerHTML = '<div class="empty small">Loading…</div>';
-    if (!$('sessions').open) $('sessions').showModal();
-    try { sessionList = await (await fetch('api/sessions')).json(); }
-    catch { box.innerHTML = '<div class="empty small">Couldn\'t load the saved sessions.</div>'; return; }
+    box.innerHTML = `<div class="empty small">${sessionsLoading ? 'Loading…' : "Couldn't load the saved sessions."}</div>`;
+    return;
   }
   const weekends = new Map(); // "year|round|circuit" → { label, meeting, year, sessions }
   for (const s of sessionList) {
@@ -631,8 +689,6 @@ async function openSessions() {
     html += `<div class="ses-wk"><div class="ses-wk-name"><b>${esc(w.label)}</b><span>${esc(w.meeting || '')}</span></div><div class="ses-chips">${chips}</div></div>`;
   }
   box.innerHTML = html || '<div class="empty small">Nothing saved yet. Each session is saved here as it runs.</div>';
-  $('sessionsLive').classList.toggle('on', !viewing);
-  if (!$('sessions').open) $('sessions').showModal();
 }
 
 // ---------- importing past sessions from F1's archive ----------
@@ -670,8 +726,9 @@ function watchImport() {
     if (!$('sessions').open || $('importBox').hidden) return;
     const done = imp.job?.finished?.length || 0;
     try { imp.job = await getJson('api/import/status'); } catch {}
-    if ((imp.job?.finished?.length || 0) !== done || !imp.job?.active) { sessionList = null; dirty = true; }
-    if (imp.job?.active) { renderImport(); watchImport(); } else openImport();
+    if ((imp.job?.finished?.length || 0) !== done || !imp.job?.active) loadSessionList();
+    // Not under an open season picker: it would close.
+    if (imp.job?.active) { if (document.activeElement?.id !== 'impYear') renderImport(); watchImport(); } else openImport();
   }, 1500);
 }
 const IMP_HAS = {
@@ -803,7 +860,7 @@ const sessionName = () => feedMislabelled()?.name || state.SessionInfo?.Name;
 
 // ---------- drivers, favourites, history ----------
 const DL = () => state.DriverList || {};
-const colorOf = (num) => `#${DL()[num]?.TeamColour || '666'}`;
+const colorOf = (num) => { const c = DL()[num]?.TeamColour; return /^[0-9a-f]{3,8}$/i.test(c || '') ? `#${c}` : '#666'; };
 const tlaOf = (num) => DL()[num]?.Tla || String(num);
 const numOfTla = (tla) => Object.keys(DL()).find((n) => DL()[n]?.Tla === tla) || null;
 const favNum = () => (fav ? numOfTla(fav) : null);
@@ -935,7 +992,7 @@ function renderHeader() {
 
   const chip = $('liveChip');
   const ls = status?.live?.status;
-  chip.className = 'chip';
+  chip.className = viewing ? 'chip saved' : 'chip';
   if (viewing) chip.textContent = !replay || replay.atEnd ? 'Saved session' : replay.playing ? `Replay ${replay.speed}×` : 'Replay paused';
   else if (live) {
     chip.classList.add('live');
@@ -1510,6 +1567,7 @@ function renderFavBar(rows, kind) {
 // ---------- track map ----------
 const SVGNS = 'http://www.w3.org/2000/svg';
 let circuitKey = null;
+let circuitRetryAt = Infinity;
 let circuit = null;
 let geom = null; // { rot, viewBox, scale }
 const carEls = new Map();
@@ -1523,12 +1581,14 @@ function project(x, y) {
 
 async function loadCircuit(key, year) {
   circuitKey = key;
+  circuitRetryAt = Infinity;
   circuit = null;
   geom = null;
   try {
     const res = await fetch(`api/circuit?key=${encodeURIComponent(key)}&year=${encodeURIComponent(year)}`);
     if (res.ok) circuit = await res.json();
   } catch {}
+  if (!circuit) circuitRetryAt = Date.now() + 60000;
   buildTrack();
   dirty = true;
 }
@@ -1632,7 +1692,7 @@ function renderMap() {
   const nHidden = Object.values(state.DriverList || {}).filter((d) => d?.Tla && mapHidden.has(d.Tla)).length;
   $('mapShowAll').hidden = !nHidden;
   $('mapShowAll').textContent = `${nHidden} hidden · Show all`;
-  if (key != null && String(key) !== circuitKey) loadCircuit(String(key), year);
+  if (key != null && (String(key) !== circuitKey || Date.now() > circuitRetryAt)) loadCircuit(String(key), year);
 
   renderWx();
 
@@ -1643,6 +1703,8 @@ function renderMap() {
     note.innerHTML = key == null ? 'The track map appears when a session starts.' : 'Loading track…';
     return;
   }
+  // A car that isn't in this session (a reserve from practice, the session before) goes.
+  for (const [num, g] of carEls) if (!entries?.[num]) { g.remove(); carEls.delete(num); }
   if (!entries) note.innerHTML = authNote('Car positions', 'Waiting for car positions…', '');
   else note.textContent = '';
   if (!entries) return;
@@ -2017,8 +2079,11 @@ function renderInsights() {
 function setBody(key, tools, html) {
   if (key === insKey) return;
   insKey = key;
-  insEl.tools.innerHTML = tools;
-  insEl.tools.hidden = !tools;
+  // The tools are only redrawn when they change, and never under an open drop-down.
+  const t = insEl.tools, view = key.split('|')[0], at = document.activeElement;
+  const picking = t.dataset.view === view && at?.tagName === 'SELECT' && t.contains(at);
+  if (!picking && (t.dataset.view !== view || t.drawn !== tools)) { t.innerHTML = t.drawn = tools; t.dataset.view = view; }
+  t.hidden = !tools;
   insEl.body.innerHTML = html;
 }
 
@@ -2523,7 +2588,7 @@ function renderPits() {
   const app = state.TimingAppData?.Lines || {};
   const fnum = favNum();
   const boxes = pits.some((p) => p.box);
-  const key = `pits|${pits.length}|${pits.filter((p) => p.box).length}|${fnum}|${JSON.stringify(Object.keys(app).map((n) => list(app[n]?.Stints).length))}`;
+  const key = `pits|${pits.length}|${pits.filter((p) => p.box).length}|${fnum}|${JSON.stringify(Object.keys(app).map((n) => list(app[n]?.Stints).map((x) => `${x.Compound}${x.New}`)))}`;
   if (!pits.length) {
     return setBody(key, '', `<div class="empty">${isRaceSession() ? 'No pit stops yet.' : 'Pit stops are logged during races and sprints.'}</div>`);
   }
@@ -2561,9 +2626,13 @@ function renderOvertakes() {
   const ot = replay ? (replay.passes || []).filter((e) => e.t <= now) : h.filter((e) => e.k === 'pass');
   const order = runningOrder();
   const fnum = favNum();
-  const key = `ot|${ot.length}|${fnum}|${order.map(([n, l]) => `${n}${l.Position}`).join()}|${Math.round(now / 60000)}`;
+  const key = `ot|${ot.length}|${Boolean(replay)}|${sessionOver()}|${fnum}|${order.map(([n, l]) => `${n}${l.Position}`).join()}|${Math.round(now / 60000)}`;
   if (key === insKey) return;
-  if (!ot.length) return setBody(key, '', '<div class="empty">No overtakes on track yet. Counting starts after the opening lap.</div>');
+  if (!ot.length) {
+    return setBody(key, '', !replay && (viewing || sessionOver())
+      ? `<div class="empty">No overtakes were saved for this race.${viewing?.imported ? '' : ' F1\'s copy has them. · <button type="button" class="link" data-open-import>Import it</button>'}</div>`
+      : '<div class="empty">No overtakes on track yet. Counting starts after the opening lap.</div>');
+  }
   const by = {}, lost = {};
   for (const e of ot) { (by[e.n] ||= []).push(e); lost[e.o] = (lost[e.o] || 0) + 1; }
   const rows = order.map(([n, l]) => ({ n, l, list: by[n] || [], lost: lost[n] || 0 })).sort((a, b) => b.list.length - a.list.length || Number(a.l.Position) - Number(b.l.Position));
@@ -2891,7 +2960,8 @@ function sectorsOf(n, secLaps, q, race) {
   const earlier = Boolean(q) && inPart == null;
   if (target != null) {
     // Sector times add up to the lap time (to within rounding).
-    const e = mine.slice().reverse().find((x) => Math.abs(x.s3[0] + x.s3[1] + x.s3[2] - target) < 0.06);
+    const off = (x) => Math.abs(x.s3[0] + x.s3[1] + x.s3[2] - target);
+    const e = mine.filter((x) => off(x) < 0.06).sort((x, y) => off(x) - off(y))[0];
     if (e) return { s: e.s3, lap: e.lap, earlier };
   }
   // Not seen that lap (page opened later): personal best sectors, which can be from different laps.
@@ -2961,9 +3031,16 @@ for (const body of document.querySelectorAll('.ins-body')) {
     if (ev.target.closest('svg[data-chart]')) return chartHover(ev);
     hideTip();
   });
-  body.addEventListener('pointerleave', hideTip);
-  body.addEventListener('pointerdown', (ev) => { if (ev.pointerType !== 'mouse' && ev.target.closest('svg[data-chart]')) chartHover(ev); });
+  body.addEventListener('pointerleave', (ev) => { if (ev.pointerType === 'mouse') hideTip(); });
+  // By touch a tip stays after the finger lifts, until the next tap or a scroll.
+  body.addEventListener('pointerdown', (ev) => {
+    if (ev.pointerType === 'mouse') return;
+    const st = ev.target.closest('[data-tip]');
+    if (st) showTip(ev, esc(st.dataset.tip)); else if (ev.target.closest('svg[data-chart]')) chartHover(ev);
+  });
 }
+document.addEventListener('pointerdown', (ev) => { if (ev.pointerType !== 'mouse' && !ev.target.closest?.('[data-tip], svg[data-chart]')) hideTip(); });
+window.addEventListener('scroll', () => { if (!tip.hidden) hideTip(); }, { passive: true, capture: true });
 
 // ---------- broadcast delay and sync with TV ----------
 function fmtDelay(d) { return `${Number.isInteger(d) ? d : d.toFixed(1)} s`; }
@@ -3342,6 +3419,7 @@ $('grid').addEventListener('click', (e) => {
 $('grid').addEventListener('change', (e) => {
   if (!e.target.closest('.ins-card')) return;
   if (e.target.dataset.h2h) {
+    e.target.blur(); // picked: the drop-downs may be redrawn again
     h2h = { ...h2h, [e.target.dataset.h2h]: e.target.value };
     if (e.target.dataset.h2h === 'a' && h2h.b === h2h.a) h2h.b = '';
     store.set('h2h', h2h);
@@ -3908,9 +3986,14 @@ setInterval(drain, 200);
 setInterval(() => { dirty = true; }, 1000); // clocks and countdowns
 setInterval(loadSchedule, 10 * 60000);
 setInterval(() => loadStandings(), 60000);
+// A press and its release have to land on the same button, or the tap is lost: hold the redraw
+// for that moment (the timing tower is redrawn several times a second).
+let pressedAt = 0;
+document.addEventListener('pointerdown', () => { pressedAt = Date.now(); }, true);
+for (const ev of ['pointerup', 'pointercancel']) document.addEventListener(ev, () => setTimeout(() => { pressedAt = 0; }, 0), true);
 (function frame() {
   requestAnimationFrame(frame); // scheduled first, so the loop can never stop
-  if (dirty) { dirty = false; render(); }
+  if (dirty && Date.now() - pressedAt > 700) { dirty = false; render(); }
 })();
 
 loadSchedule();

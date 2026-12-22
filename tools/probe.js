@@ -14,7 +14,7 @@
 // part works at any time. The F1 TV token is used if one is saved; it is never written out.
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { decodeZ, BASE_TOPICS, AUTH_TOPICS } from '../lib/livetiming.js';
+import { decodeZ, BASE_TOPICS, EXTRA_TOPICS, AUTH_TOPICS } from '../lib/livetiming.js';
 
 const args = process.argv.slice(2);
 const flag = (n) => args.includes(`--${n}`);
@@ -37,7 +37,7 @@ const CANDIDATES = [...new Set([
   'SPFeed', 'StintSeries', 'Position', 'CarData',
   ...String(opt('topics', '')).split(',').map((s) => s.trim()).filter(Boolean),
 ])];
-const USED = new Set([...BASE_TOPICS, ...AUTH_TOPICS]);
+const USED = new Set([...BASE_TOPICS, ...EXTRA_TOPICS, ...AUTH_TOPICS]);
 
 // ---------- describing data without dumping it ----------
 const kb = (n) => (n == null ? '' : n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);

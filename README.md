@@ -125,7 +125,8 @@ The replay bar on its own: ![Replay markers](docs/screenshots/14-replay-markers.
   the Live label at the top to sync again mid-session; changes apply at once, per device
 
 The dashboard only connects to F1's feed from 45 minutes before a session until about 90
-minutes after it.
+minutes after it, longer when the session runs late. On race day it connects 8 hours ahead, in case
+the race or qualifying is moved up.
 
 On pre-season testing days (dates from F1's calendar page) it connects from 04:00 to 18:00 UTC. The
 page doesn't give testing's hours, so the front page shows the days, and live timing opens once cars
@@ -175,8 +176,9 @@ for looking back, just without the replay. `RECORD=0` turns recording off.
 lists a season; pick sessions and they're downloaded and turned into the same recording as if the
 dashboard had run at the time, car positions and telemetry included. That also repairs a recording
 made while the F1 TV token had run out (marked `!`): F1's copy takes its place, but never one
-without car positions over one that has them. It needs a valid F1 TV token, waits while a session is
-live, and asks for `F1LIVE_SECRET` if one is set. Imported sessions aren't touched by
+without car positions over one that has them. It needs a valid F1 TV token and asks for `F1LIVE_SECRET`
+if one is set. Around sessions (from 45 minutes before to 90 after, and during test days) the next
+import waits, and a restart of the dashboard empties the queue. Imported sessions aren't touched by
 `RECORD_WEEKENDS`; to remove one, delete its folder under `data/sessions`. A race takes in the
 region of 10 MB.
 
@@ -242,15 +244,14 @@ device has to trust that CA first.
 
 ## F1 TV token (car positions and telemetry)
 
-There are two ways to give the dashboard your token:
+Sign in at formula1.com in a desktop browser, open developer tools → Application/Storage →
+Cookies → formula1.com, and copy the value of the `login-session` cookie. Paste it in the
+dashboard under ⚙ settings and click Save. The dashboard then renews the token by itself for as
+long as that F1 sign-in lasts (see [Keeping the F1 TV token fresh](#keeping-the-f1-tv-token-fresh)).
 
-1. **Automatically (recommended):** the `login/` folder holds a small companion container
-   that signs in to formula1.com with your account, fetches the token and renews it before it
-   expires. See [login/README.md](login/README.md).
-2. **By hand:** sign in at formula1.com in a desktop browser, open developer tools →
-   Application/Storage → Cookies → formula1.com, and copy the value of the `login-session`
-   cookie. Paste it in the dashboard under ⚙ settings and click Save. Tokens last a few days,
-   so you'll need to repeat this before each race weekend.
+The `login/` folder holds a companion container that signs in to formula1.com with your account
+instead. F1 has refused its sign-ins since November 2026, so it's kept only in case that changes.
+See [login/README.md](login/README.md).
 
 Settings shows where the current token came from and when it expires. The token is stored
 only in `data/` on your server. If F1 rejects it, the dashboard keeps running without car
@@ -278,7 +279,7 @@ Set these under `environment:` in `docker-compose.yml`, then run `sudo docker co
 | `DEMO` | `0` | `1` plays a simulated race instead of connecting to F1 |
 | `LIVE_ALWAYS` | `0` | `1` stays connected to F1 all the time, not just around sessions |
 | `BUFFER_SECONDS` | `150` | How much recent data the server keeps, which caps the broadcast delay |
-| `F1LIVE_SECRET` | – | Required to change or remove the token; set it in `.env` (see above) |
+| `F1LIVE_SECRET` | – | Required to change, remove or renew the token and to import sessions; set it in `.env` (see above) |
 | `F1TV_TOKEN` | – | A token to start with (one saved through settings takes priority) |
 | `F1TV_RENEW` | `1` | `0` turns off renewing the token from the F1 session inside it |
 | `RECORD_WEEKENDS` | `3` | Race weekends whose sessions keep their replay recording (`0` = all) |
@@ -288,6 +289,9 @@ Set these under `environment:` in `docker-compose.yml`, then run `sudo docker co
 | `DEMO_SPEED` | `1` | In demo mode, runs the simulated session faster (e.g. `8`) to fill the charts quickly; lap times look odd at high speeds |
 | `DEMO_SESSION` | `race` | In demo mode, `quali` plays a qualifying session instead of a race |
 | `JOLPICA_URL` | `https://api.jolpi.ca/ergast/f1` | Calendar, standings and results API (change only for testing) |
+
+Only for testing: `PORT`, `LIVETIMING_URL`, `LIVETIMING_STATIC_URL`, `LIVETIMING_SILENT_SECONDS`,
+`F1_CALENDAR_URL`, `F1TV_RENEW_URL` and `DEMO_FFWD` (half-second steps the demo skips at the start).
 
 ## Updating
 
@@ -304,6 +308,7 @@ reload the page in your browser.
 - Token check: `http://<server-ip>:3080/api/token/health` answers 503 when the F1 TV token needs
   you (none saved, expired, or under a day left and it can't renew itself), so an Uptime Kuma
   monitor on it reminds you before a race weekend
+- The auto sign-in container has its own status check, described in `login/README.md`
 
 ### Keeping the F1 TV token fresh
 
@@ -316,7 +321,6 @@ needed. So after pasting a token once, it keeps itself fresh until that F1 sign-
 This uses an unpublished F1 API (the same one the F1 Sensor Home Assistant integration uses), so
 it may stop working. If F1 refuses it, renewal stops until you paste a new token, and the token
 check above turns red.
-- The auto sign-in container has its own status check, described in `login/README.md`
 
 ## Probe: what else does F1 send?
 

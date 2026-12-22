@@ -138,7 +138,7 @@ async function waitForToken(ctx, page, ms) {
   while (Date.now() < end) {
     const t = await tokenFromContext(ctx);
     if (t) return t;
-    if (await challengeShown(page)) throw new Error('F1 showed a bot check (captcha) instead of signing in. Sign in by hand or with the browser extension this time; the container tries again at the next check.');
+    if (await challengeShown(page)) throw new Error('F1 showed a bot check (captcha) instead of signing in. Paste a token by hand this time; the container tries again at the next check.');
     const err = await loginError(page);
     if (err) throw new Error(`F1 rejected the sign-in: ${err}`);
     await sleep(1000);
@@ -169,7 +169,7 @@ async function signIn(ctx) {
     await go(page, LOGIN_URL);
     await sleep(2000);
     await acceptConsent(page);
-    if (await challengeShown(page)) throw new Error('F1 showed a bot check (captcha) on the sign-in page. Sign in by hand or with the browser extension this time.');
+    if (await challengeShown(page)) throw new Error('F1 showed a bot check (captcha) on the sign-in page. Paste a token by hand this time.');
 
     let email = await findVisible(page, USERNAME, 30000);
     if (!email) {
@@ -199,7 +199,7 @@ async function signIn(ctx) {
       if (await next.isVisible().catch(() => false)) await next.click(); else await email.press('Enter');
       pw = await findVisible(page, 'input[type=password]', 30000);
       if (!pw) {
-        if (await challengeShown(page)) throw new Error('F1 showed a bot check (captcha) after the email step. Sign in by hand or with the browser extension this time.');
+        if (await challengeShown(page)) throw new Error('F1 showed a bot check (captcha) after the email step. Paste a token by hand this time.');
         const err = await loginError(page);
         throw new Error(err ? `F1 rejected the sign-in: ${err}` : `no password field appeared after the email step (on ${where(page)})`);
       }

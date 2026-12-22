@@ -569,10 +569,17 @@ body.editing { padding-bottom: 80px; }
 @media (max-width: 640px) {
   .top { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; padding: 10px 16px; }
   .top-mid { gap: 8px; padding: 6px 10px; }
+  /* title next to the buttons, the status line under both: side by side they overlap */
+  .top-left, .top-left > .session { display: contents; }
+  .session-title { grid-column: 1; grid-row: 1; align-self: center; min-width: 0; }
+  .session-meta { grid-column: 1 / -1; grid-row: 2; }
+  .top-mid { grid-row: 3; }
   .nx-gp { display: none; }
   .nx-main { font-size: 14px; }
   .nx-count { font-size: 16px; }
   .brand { display: none; }
+  .chip.saved { display: none; } /* the bar below says so, and the title needs the room */
+  .pill { white-space: nowrap; }
   .session-title { font-size: 16px; }
   .session-meta { gap: 8px; font-size: 13px; }
   .grid { padding: 12px 10px; gap: 12px; }
