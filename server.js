@@ -307,6 +307,7 @@ const importer = DEMO ? null : new Importer({
 });
 importer?.clean().catch(() => {});
 const FIRST_ARCHIVE_YEAR = 2019; // the first season with the soft/medium/hard names
+const importYear = (y) => Number.isInteger(y) && y >= FIRST_ARCHIVE_YEAR && y <= new Date().getUTCFullYear();
 async function importView(year) {
   const top = new Date().getUTCFullYear();
   const years = [];
@@ -500,17 +501,24 @@ async function handle(req, res) {
       if (!importer) return json(res, 400, { error: 'Not in demo mode.' });
       if (req.method === 'GET') {
         const y = url.searchParams.get('year');
-        if (y && !(/^\d{4}$/.test(y) && Number(y) >= FIRST_ARCHIVE_YEAR && Number(y) <= new Date().getUTCFullYear())) return json(res, 400, { error: 'bad year' });
+        if (y && !(/^\d{4}$/.test(y) && importYear(Number(y)))) return json(res, 400, { error: 'bad year' });
         try { return await json(res, 200, await importView(y ? Number(y) : null)); }
         catch (e) { return json(res, 502, { error: e.message }); }
       }
-      if (!authorized(req)) return json(res, 401, { error: 'Wrong or missing secret.', needSecret: true });
-      if (req.method === 'DELETE') { importer.cancel(); return json(res, 200, importer.status()); }
+      // Fetching a session that isn't here yet adds something and changes nothing, so it's open to
+      // everyone who can use the page. Replacing one, or stopping a replacement, needs the secret.
+      const trusted = authorized(req);
+      if (req.method === 'DELETE') { importer.cancel(!trusted); return json(res, 200, importer.status()); }
       if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' });
       let b = {};
       try { b = JSON.parse(await readBody(req)); } catch {}
-      if (!Number.isInteger(b?.year) || !Array.isArray(b.paths) || !b.paths.length || b.paths.length > 200) return json(res, 400, { error: 'year and paths expected' });
-      try { await importer.add(b.year, b.paths); } catch (e) { return json(res, 502, { error: e.message }); }
+      if (!importYear(b?.year) || !Array.isArray(b.paths) || !b.paths.length || b.paths.length > 200) return json(res, 400, { error: 'year and paths expected' });
+      // JSON only: another website can't send that from someone's browser without asking first.
+      if (!trusted && !/^application\/json\b/i.test(req.headers['content-type'] || '')) return json(res, 415, { error: 'JSON expected' });
+      try {
+        if (!trusted && await importer.anySaved(b.year, b.paths)) return json(res, 401, { error: 'Replacing a session that is saved here needs the secret.', needSecret: true });
+        await importer.add(b.year, b.paths, { newOnly: !trusted });
+      } catch (e) { return json(res, 502, { error: e.message }); }
       return json(res, 202, importer.status());
     }
     if (url.pathname === '/api/radio') {

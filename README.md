@@ -176,8 +176,9 @@ for looking back, just without the replay. `RECORD=0` turns recording off.
 lists a season; pick sessions and they're downloaded and turned into the same recording as if the
 dashboard had run at the time, car positions and telemetry included. That also repairs a recording
 made while the F1 TV token had run out (marked `!`): F1's copy takes its place, but never one
-without car positions over one that has them. It needs a valid F1 TV token and asks for `F1LIVE_SECRET`
-if one is set. Around sessions (from 45 minutes before to 90 after, and during test days) the next
+without car positions over one that has them. It needs a valid F1 TV token.
+Sessions that aren't here yet can be imported by anyone who can use the page; replacing one that is
+saved asks for `F1LIVE_SECRET` if one is set. Around sessions (from 45 minutes before to 90 after, and during test days) the next
 import waits, and a restart of the dashboard empties the queue. Imported sessions aren't touched by
 `RECORD_WEEKENDS`; to remove one, delete its folder under `data/sessions`. A race takes in the
 region of 10 MB.
@@ -279,7 +280,7 @@ Set these under `environment:` in `docker-compose.yml`, then run `sudo docker co
 | `DEMO` | `0` | `1` plays a simulated race instead of connecting to F1 |
 | `LIVE_ALWAYS` | `0` | `1` stays connected to F1 all the time, not just around sessions |
 | `BUFFER_SECONDS` | `150` | How much recent data the server keeps, which caps the broadcast delay |
-| `F1LIVE_SECRET` | – | Required to change, remove or renew the token and to import sessions; set it in `.env` (see above) |
+| `F1LIVE_SECRET` | – | Required to change, remove or renew the token and to replace saved sessions with F1's copy; set it in `.env` (see above) |
 | `F1TV_TOKEN` | – | A token to start with (one saved through settings takes priority) |
 | `F1TV_RENEW` | `1` | `0` turns off renewing the token from the F1 session inside it |
 | `RECORD_WEEKENDS` | `3` | Race weekends whose sessions keep their replay recording (`0` = all) |
