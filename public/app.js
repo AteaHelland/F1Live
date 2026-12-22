@@ -2563,6 +2563,7 @@ function stopsOf(num) {
 }
 // Under a red flag the cars wait in the pit lane, so a "stop" can last many minutes.
 const stopText = (v) => (!v ? '' : v < 60 ? `${v.toFixed(1)} s` : `${Math.floor(v / 60)}:${String(Math.floor(v % 60)).padStart(2, '0')} min`);
+const stopCell = (v) => stopText(v).replace(' min', '<span class="hide-sm"> min</span>');
 // The stint a stop on this lap ended (its index), if one ended within two laps of it.
 function stintBefore(ranges, lap) {
   let i = -1, best = 2.5;
@@ -2603,17 +2604,17 @@ function renderPits() {
   });
   const fastest = Math.min(...rows.map((r) => r.dur).filter((d) => d > 0));
   const fastBox = Math.min(...rows.map((r) => r.box).filter((d) => d > 0));
-  const html = `<div class="table-wrap"><table class="tbl">
-    <thead><tr><th class="num-c">Lap</th><th>Driver</th><th class="num-c stop-n">Stop</th><th>Tyres</th>${boxes ? '<th class="num-c">Stopped</th>' : ''}<th class="num-c">Pit lane</th></tr></thead>
+  const html = `<div class="table-wrap"><table class="tbl pits">
+    <thead><tr><th class="num-c">Lap</th><th>Driver</th><th class="num-c stop-n" title="Which stop it was for this driver"><span class="hide-sm">Stop</span><span class="only-sm">#</span></th><th>Tyres</th>${boxes ? '<th class="num-c">Stopped</th>' : ''}<th class="num-c">Pit lane</th></tr></thead>
     <tbody>${rows.slice().reverse().map((r) => `<tr class="${r.n === fnum ? 'fav' : ''}">
       <td class="num-c b">${r.lap}</td>
       <td><span class="drv"><span class="bar" style="background:${colorOf(r.n)}"></span><span class="tla">${esc(tlaOf(r.n))}</span></span></td>
       <td class="num-c muted stop-n">${r.stop}</td>
-      <td><span class="tyre-change">${tyreChip(r.from)}${r.to ? `<span class="arrow">→</span>${tyreChip(r.to)}${r.fresh === false ? '<span class="used">used</span>' : ''}` : ''}</span></td>
-      ${boxes ? `<td class="num-c b${r.box === fastBox ? ' t-ob' : ''}">${stopText(r.box)}</td>` : ''}
-      <td class="num-c${boxes ? '' : ' b'}${r.dur === fastest ? ' t-ob' : ''}">${stopText(r.dur)}</td>
+      <td><span class="tyre-change">${tyreChip(r.from)}${r.to ? `<span class="arrow">→</span>${tyreChip(r.to)}${r.fresh === false ? '<span class="used" title="Used set">u<span class="hide-sm">sed</span></span>' : ''}` : ''}</span></td>
+      ${boxes ? `<td class="num-c b${r.box === fastBox ? ' t-ob' : ''}">${stopCell(r.box)}</td>` : ''}
+      <td class="num-c${boxes ? '' : ' b'}${r.dur === fastest ? ' t-ob' : ''}">${stopCell(r.dur)}</td>
     </tr>`).join('')}</tbody></table></div>
-    <p class="hint chart-note">${boxes ? 'Stopped: time standing still in the box, penalties included. ' : ''}Pit lane: time from pit entry to pit exit; the quickest is purple. Newest first.</p>`;
+    <p class="hint chart-note">${boxes ? 'Stopped: time standing still in the box, penalties included. ' : ''}Pit lane: time from pit entry to pit exit; the quickest is purple. Newest first.<span class="only-sm"> #: which stop. u: used set.</span></p>`;
   setBody(key, '', html);
 }
 

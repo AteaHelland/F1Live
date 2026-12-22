@@ -926,4 +926,11 @@ body.drag-on, body.drag-on * { cursor: grabbing !important; user-select: none; -
 .imp-now { display: flex; justify-content: space-between; gap: 10px; font-size: 14px; }
 .imp-bar { height: 6px; border-radius: 3px; background: var(--panel-2); overflow: hidden; }
 .imp-bar span { display: block; height: 100%; background: var(--red); transition: width .4s; }
-@media (max-width: 640px) { .stop-n { display: none; } }
+/* pit stops on a phone: every column fits, down to the narrowest iPhones */
+.only-sm { display: none; }
+@media (max-width: 640px) {
+  .only-sm { display: inline; }
+  .tbl.pits th { padding: 6px 4px; letter-spacing: .4px; }
+  .tbl.pits td { padding: 0 4px; }
+  .tbl.pits .tyre-change { gap: 4px; }
+}
