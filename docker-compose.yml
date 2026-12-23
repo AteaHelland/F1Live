@@ -24,5 +24,10 @@ services:
       - ALLOWED_HOSTS=${ALLOWED_HOSTS:-}
       # Recording for replay: weekends that keep their recordings (0 = keep all), RECORD=0 = off.
       - RECORD_WEEKENDS=3
+      # Alerts (all optional, in .env): a Discord channel's webhook address, and who a push service can
+      # reach about this server (mailto: or https:). ALERTS=0 turns alerts off altogether.
+      - DISCORD_WEBHOOK_URL=${DISCORD_WEBHOOK_URL:-}
+      - PUSH_CONTACT=${PUSH_CONTACT:-}
+      - ALERTS=${ALERTS:-1}
       # Optional: F1 TV token here instead of pasting it on the page.
       # - F1TV_TOKEN=

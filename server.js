@@ -15,7 +15,7 @@ import { applyItem, clone, sessionKey } from './public/merge.js';
 import { extractToken } from './lib/token.js';
 import { Renewer, RENEW_URL } from './lib/renew.js';
 import { History } from './lib/history.js';
-import { Jolpica } from './lib/jolpica.js';
+import { Jolpica, KINDS } from './lib/jolpica.js';
 import { buildIcs } from './lib/ics.js';
 import { Archive, startUtc } from './lib/archive.js';
 import { Recorder, Player } from './lib/recorder.js';
@@ -23,6 +23,7 @@ import { ArchiveClient, Importer, STATIC_URL } from './lib/f1archive.js';
 import { summarize } from './lib/summary.js';
 import { teammates } from './lib/teammates.js';
 import { HEADERS, StreamLimit, hostCheck, sameSite } from './lib/guard.js';
+import { Beta, readBody } from './lib/api.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, 'public');
@@ -142,13 +143,15 @@ const HISTORY_FILE = path.join(DATA, 'last-history.json');
 let saved = null;
 try { saved = JSON.parse(await fs.readFile(HISTORY_FILE, 'utf8')); } catch {}
 const history = new History(saved);
-// Written aside and swapped in, so a power cut can't leave half a file.
-async function keepLast(st, hi) {
+// Written aside and swapped in, so a power cut can't leave half a file; one after the other, as the
+// minute's save can meet the one at the end.
+let keeping = Promise.resolve();
+const keepLast = (st, hi) => (keeping = keeping.catch(() => {}).then(async () => {
   for (const [file, body] of [[LAST_FILE, st], [HISTORY_FILE, hi]]) {
     await fs.writeFile(`${file}.tmp`, body);
     await fs.rename(`${file}.tmp`, file);
   }
-}
+}));
 
 const MAX_CLIENT_QUEUE = 8 * 1024 * 1024;
 const clients = new Set();
@@ -203,6 +206,7 @@ function push(item) {
   }
   dirty = true;
   broadcast(null, item);
+  beta?.observe(item, latest, key);
   for (const e of history.observe(item, latest)) broadcast('hist', e);
 }
 
@@ -217,6 +221,8 @@ const recorder = DEMO || process.env.RECORD === '0' ? null : new Recorder({
   keepWeekends: Math.max(0, Number(process.env.RECORD_WEEKENDS ?? 3) || 0),
 });
 const player = new Player({ archive, leadMin: RECORD_LEAD });
+// Comparison, strategy, history, alerts and profiles (lib/api.js).
+let beta = null; // made below, once everything it needs is there
 function archiveNow(stateJson, historyJson) {
   return archive.save(stateJson, historyJson)
     .then((dir) => { if (dir) broadcast('sessions', { saved: dir.split(path.sep).join('/') }); return dir; })
@@ -308,7 +314,7 @@ async function racesOf(year) {
 const importer = DEMO ? null : new Importer({
   archive, client: f1archive, racesOf, leadMin: RECORD_LEAD, log,
   busy: () => !LIVE_ALWAYS && scheduledNow(),
-  onSaved: (id) => { player.cache.delete(id); broadcast('sessions', { saved: id }); },
+  onSaved: (id) => { player.cache.delete(id); beta?.saved(id); broadcast('sessions', { saved: id }); },
 });
 importer?.clean().catch(() => {});
 const FIRST_ARCHIVE_YEAR = 2019; // the first season with the soft/medium/hard names
@@ -423,6 +429,11 @@ function teammatesOf(year) {
 }
 
 // ---------- HTTP ----------
+beta = new Beta({
+  dataDir: DATA, demo: DEMO, log, broadcast, json, authorized, needSecret: Boolean(SECRET), isJson: (req) => isJson(req), archive, jolpica,
+  getRaces: () => schedule.races, live: () => ({ state: latest, entries: history.entries, key: sessionKey(latest) }),
+});
+await beta.open();
 const hosts = hostCheck(process.env.ALLOWED_HOSTS);
 const streams = new StreamLimit();
 // Formula 1 began in 1950, and next year's calendar is the furthest there is.
@@ -465,17 +476,6 @@ async function sendPageFile(req, res, file, isVersioned) {
   const body = zip ? f.gz : f.text;
   res.writeHead(200, { ...headers, ...(zip ? { 'Content-Encoding': 'gzip' } : {}), 'Content-Length': body.length });
   res.end(body);
-}
-
-async function readBody(req, limit = 64 * 1024) {
-  let size = 0;
-  const chunks = [];
-  for await (const c of req) {
-    size += c.length;
-    if (size > limit) throw new Error('body too large');
-    chunks.push(c);
-  }
-  return Buffer.concat(chunks).toString('utf8');
 }
 
 const server = http.createServer((req, res) => {
@@ -524,7 +524,8 @@ async function handle(req, res) {
       if (req.method === 'DELETE') { importer.cancel(!trusted); return json(res, 200, importer.status()); }
       if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' });
       let b = {};
-      try { b = JSON.parse(await readBody(req)); } catch {}
+      const text = await readBody(req);
+      try { b = JSON.parse(text); } catch {}
       if (!importYear(b?.year) || !Array.isArray(b.paths) || !b.paths.length || b.paths.length > 200) return json(res, 400, { error: 'year and paths expected' });
       // JSON only: another website can't send that from someone's browser without asking first.
       if (!isJson(req)) return json(res, 415, { error: 'JSON expected' });
@@ -546,7 +547,8 @@ async function handle(req, res) {
     if (url.pathname === '/api/seen' && req.method === 'POST') {
       if (!isJson(req)) return json(res, 415, { error: 'JSON expected' });
       let ids = [];
-      try { ids = JSON.parse(await readBody(req)).ids; } catch {}
+      const text = await readBody(req);
+      try { ids = JSON.parse(text).ids; } catch {}
       if (!Array.isArray(ids)) return json(res, 400, { error: 'ids expected' });
       // Only sessions that are saved here: anything else would just fill the list.
       const fresh = ids.slice(0, 200).filter((id) => typeof id === 'string' && !Object.hasOwn(seen, id));
@@ -580,9 +582,12 @@ async function handle(req, res) {
     if (url.pathname === '/api/results') {
       const year = url.searchParams.get('year') || '', round = url.searchParams.get('round') || '';
       if (!goodYear(year) || !/^([1-9]|[12]\d|30)$/.test(round)) return json(res, 400, { error: 'bad year/round' });
-      try { return await json(res, 200, await jolpica.results(year, round, url.searchParams.get('kind') || 'race')); }
+      const kind = url.searchParams.get('kind') || 'race';
+      if (!Object.hasOwn(KINDS, kind)) return json(res, 400, { error: 'bad kind' });
+      try { return await json(res, 200, await jolpica.results(year, round, kind)); }
       catch (e) { return json(res, 502, { error: e.message }); }
     }
+    if (await beta.handle(req, res, url)) return;
     if (url.pathname === '/calendar.ics') {
       await schedule.refresh();
       const host = req.headers['x-forwarded-host'] || req.headers.host;
@@ -590,7 +595,7 @@ async function handle(req, res) {
       const body = buildIcs(schedule.races, {
         testing: schedule.testing,
         main: url.searchParams.get('main') === '1',
-        alarm: Math.min(240, Math.max(0, Number(url.searchParams.get('alarm')) || 0)),
+        alarm: Math.round(Math.min(240, Math.max(0, Number(url.searchParams.get('alarm')) || 0))), // whole minutes
         url: host ? `${proto}://${host}/` : '',
       });
       res.writeHead(200, { 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'no-cache', 'Content-Disposition': 'inline; filename="f1.ics"' });
@@ -650,12 +655,12 @@ async function handle(req, res) {
     const file = path.normalize(path.join(PUBLIC, p));
     if (!file.startsWith(PUBLIC + path.sep)) return json(res, 403, { error: 'forbidden' });
     if (!fss.existsSync(file) || fss.statSync(file).isDirectory()) return json(res, 404, { error: 'not found' });
-    if (/\.(html|js|css)$/.test(file)) return await sendPageFile(req, res, file, url.searchParams.get('v') === BUILD);
+    if (/\.(html|js|css)$/.test(file)) return await sendPageFile(req, res, file, url.searchParams.get('v') === BUILD && p !== '/sw.js'); // the browser looks for a new sw.js itself
     res.writeHead(200, { 'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
     fss.createReadStream(file).pipe(res);
   } catch (e) {
-    log('request error', e);
-    if (!res.headersSent) await json(res, 500, { error: e.message });
+    if (!e.expose) log('request error', e);
+    if (!res.headersSent) await json(res, e.expose ? e.status : 500, { error: e.message });
   }
 }
 
@@ -665,12 +670,11 @@ server.listen(PORT, () => {
 });
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, async () => {
-    try {
-      const st = JSON.stringify(latest), hi = JSON.stringify(history);
-      await keepLast(st, hi);
-      if (!DEMO) await archiveNow(st, hi);
-      if (recorder) await recorder.close();
-    } catch {}
+    // Each on its own: one that fails must not cost the others.
+    const st = JSON.stringify(latest), hi = JSON.stringify(history);
+    for (const step of [() => keepLast(st, hi), () => !DEMO && archiveNow(st, hi), () => recorder?.close(), () => beta?.close()]) {
+      try { await step(); } catch (e) { log('while stopping:', e.message); }
+    }
     process.exit(0);
   });
 }
