@@ -36,4 +36,6 @@ See [BETA.md](BETA.md) for what has and hasn't been verified.
 - The title fight failed when drivers were level on points with no race left.
 - Two saves of a session at the same time could get in each other's way.
 - A request body that was too large answered 500; it is 413 now.
+- The container didn't start (`EACCES … /app/server.js`) when the code had been checked out with a
+  strict umask.
 - A fractional `alarm` gave an invalid alarm in the calendar feed.
