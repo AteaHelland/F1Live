@@ -182,7 +182,8 @@ for looking back, just without the replay. `RECORD=0` turns recording off.
 lists a season; pick sessions and they're downloaded and turned into the same recording as if the
 dashboard had run at the time, car positions and telemetry included. That also repairs a recording
 made while the F1 TV token had run out (marked `!`): F1's copy takes its place, but never one
-without car positions over one that has them. It needs a valid F1 TV token.
+without car positions over one that has them. Car positions and telemetry need a valid F1 TV token;
+the rest is tried without one, and the token is used only if F1 asks for it.
 Sessions that aren't here yet can be imported by anyone who can use the page; replacing one that is
 saved asks for `F1LIVE_SECRET` if one is set. Around sessions (from 45 minutes before to 90 after, and during test days) the next
 import waits, and a restart of the dashboard empties the queue. Imported sessions aren't touched by
@@ -196,6 +197,18 @@ Round numbers come from the calendar; session folders are named P1, P2, P3, SQ, 
 
 The race trace is built by the server as laps are completed, so it starts from the first lap
 the server sees. If the container restarts mid-race, the laps it missed stay empty.
+
+## Beta: new views
+
+The header has four views: **Live** (the dashboard above), **Compare** (laps side by side, with
+speed, throttle and brake), **Strategy** (estimated stops, plans and undercuts) and **History**
+(saved sessions, trends and seasons). There are also alerts in the page, on your phone or in Discord,
+and dashboard profiles such as TV or Race Engineer.
+
+- [Features](docs/FEATURES.md): what each does, and what is measured and what is estimated
+- [Configuration](docs/CONFIGURATION.md) and [deployment](docs/DEPLOYMENT.md)
+- [HTTP API](docs/API.md) and [architecture](ARCHITECTURE.md)
+- [Beta status](BETA.md): what has and hasn't been verified, and [changelog](CHANGELOG.md)
 
 ## Requirements
 
@@ -290,28 +303,9 @@ token and the secret on the https address: plain http sends them readable across
 
 ## Configuration
 
-Set these under `environment:` in `docker-compose.yml`, then run `sudo docker compose up -d`
-(a plain `docker restart` doesn't pick up changes).
-
-| Variable | Default | What it does |
-| --- | --- | --- |
-| `DEMO` | `0` | `1` plays a simulated race instead of connecting to F1 |
-| `LIVE_ALWAYS` | `0` | `1` stays connected to F1 all the time, not just around sessions |
-| `BUFFER_SECONDS` | `150` | How much recent data the server keeps, which caps the broadcast delay |
-| `F1LIVE_SECRET` | – | Required to change, remove or renew the token and to replace saved sessions with F1's copy; set it in `.env` (see above) |
-| `ALLOWED_HOSTS` | – | Public names the page is reached at (see [Security](#security)); set it in `.env` |
-| `F1TV_TOKEN` | – | A token to start with (one saved through settings takes priority) |
-| `F1TV_RENEW` | `1` | `0` turns off renewing the token from the F1 session inside it |
-| `RECORD_WEEKENDS` | `3` | Race weekends whose sessions keep their replay recording (`0` = all) |
-| `RECORD` | `1` | `0` turns recording for replay off |
-| `RECORD_LEAD` | `3` | Minutes before a session's scheduled start that recording and replays begin |
-| `DATA_DIR` | `./data` | Where the calendar, track outlines, saved sessions and token are kept |
-| `DEMO_SPEED` | `1` | In demo mode, runs the simulated session faster (e.g. `8`) to fill the charts quickly; lap times look odd at high speeds |
-| `DEMO_SESSION` | `race` | In demo mode, `quali` plays a qualifying session instead of a race |
-| `JOLPICA_URL` | `https://api.jolpi.ca/ergast/f1` | Calendar, standings and results API (change only for testing) |
-
-Only for testing: `PORT`, `LIVETIMING_URL`, `LIVETIMING_STATIC_URL`, `LIVETIMING_SILENT_SECONDS`,
-`F1_CALENDAR_URL`, `F1TV_RENEW_URL` and `DEMO_FFWD` (half-second steps the demo skips at the start).
+Settings are environment variables in `docker-compose.yml` and `.env`. All of them, the files in
+`data/` and how to set up notifications and Discord are in
+[docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
 ## Updating
 
@@ -326,8 +320,8 @@ reload the page in your browser.
 
 - Health check: `http://<server-ip>:3080/healthz`, for Uptime Kuma, Homepage or similar
 - Token check: `http://<server-ip>:3080/api/token/health` answers 503 when the F1 TV token needs
-  you (none saved, expired, or under a day left and it can't renew itself), so an Uptime Kuma
-  monitor on it reminds you before a race weekend
+  you (none saved, expired, under a day left and it can't renew itself, or under 6 hours left), so an
+  Uptime Kuma monitor on it reminds you before a race weekend
 - The auto sign-in container has its own status check, described in `login/README.md`
 
 ### Keeping the F1 TV token fresh
@@ -365,11 +359,12 @@ never written to the report.
 - Live timing: livetiming.formula1.com (unofficial)
 - Race calendar, standings and results: api.jolpi.ca (Ergast-compatible)
 - Pre-season testing, and the first race's dates until Jolpica has the new season: F1's calendar page (formula1.com/en/racing/<year>)
-- Past sessions and team radio clips: F1's archive on livetiming.formula1.com/static (wants the F1 TV token, so the server fetches them)
+- Past sessions and team radio clips: F1's archive on livetiming.formula1.com/static (the server fetches them, without the token first and with it if F1 asks)
+- Alerts, when set up: the push services of the browsers' makers, and Discord
 - Track outlines: MultiViewer's public circuit API
 
 ## Keep secrets out of git
 
-`data/` (your token), `.env` (your secret) and `login/.env` (your F1 password) are listed in
+`data/` (your token, webhook and push key), `.env` (your secret) and `login/.env` (your F1 password) are listed in
 `.gitignore`. Check
 `git status` before committing, and don't put a real token in `docker-compose.yml`.
