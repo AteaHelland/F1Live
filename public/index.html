@@ -7,6 +7,8 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>F1 Live</title>
+  <link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
+  <link rel="apple-touch-icon" href="icon-180.png">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23e10600'/%3E%3Cpath d='M7 22 17 10h8L15 22zM17 22l6-7h4l-6 7z' fill='white'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -27,15 +29,29 @@
         </div>
       </div>
     </div>
+    <nav class="views" id="views" aria-label="Views">
+      <a href="#" data-view="live"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16M4 10h10M4 15h13M4 20h7"/></svg><span>Live</span></a>
+      <a href="#/compare" data-view="compare"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17c3 0 3-10 6-10s3 7 6 7 3-4 6-4"/><path d="M3 13c3 0 4-3 6-3s4 9 6 9 3-3 6-3" opacity=".55"/></svg><span>Compare</span></a>
+      <a href="#/strategy" data-view="strategy"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h7M13 7h8M3 12h11M17 12h4M3 17h4M10 17h11"/></svg><span>Strategy</span></a>
+      <a href="#/history" data-view="history"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M9.5 20V4M15 20v-8M20.5 20V7"/></svg><span>History</span></a>
+    </nav>
     <div class="top-mid" id="nextInfo" aria-live="polite"></div>
     <div class="top-right">
       <button type="button" id="liveChip" class="chip" title="Sync with TV">Offline</button>
       <button type="button" id="viewBtn" class="view-btn" aria-pressed="false" aria-label="Beta view"><span class="vb-dot"></span><span class="vb-long">Beta</span><span class="vb-short" aria-hidden="true">β</span></button>
+      <button type="button" id="alertsBtn" class="icon-btn" aria-label="Alerts" title="Alerts">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 7.5 2.5 7.5h-17S6 15 6 9z"/><path d="M10 20a2.2 2.2 0 0 0 4 0" stroke-linecap="round"/></svg>
+        <span id="alertsCount" class="bell-n" hidden></span>
+      </button>
       <button id="sessionsBtn" class="icon-btn" aria-label="Saved sessions" title="Saved sessions">
         <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
       </button>
       <button id="layoutBtn" class="icon-btn" aria-label="Arrange cards" title="Arrange cards">
         <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+      </button>
+      <button type="button" id="profileBtn" class="icon-btn profile-btn" aria-haspopup="dialog" aria-expanded="false" aria-label="View and profiles" title="View and profiles">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+        <span id="profileName" class="profile-name"></span>
       </button>
       <button id="settingsBtn" class="icon-btn" aria-label="Settings">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
@@ -146,6 +162,10 @@
         <ol id="radio" class="rc radio"></ol>
         <audio id="radioAudio" preload="none"></audio>
       </section>
+      <section class="card strategy-card user-hidden" id="strategyCard">
+        <div class="card-head"><h2>Race strategy</h2></div>
+        <div id="strategyBody"></div>
+      </section>
       <section class="card weekend" id="weekendCard">
         <div class="card-head"><h2>Next race weekend</h2><span id="tzLabel" class="muted small"></span></div>
         <div id="weekend" class="weekend-body"><div class="empty">Loading calendar…</div></div>
@@ -153,12 +173,20 @@
     </div>
   </main>
 
+  <section id="page-compare" class="page" aria-label="Compare laps" hidden></section>
+  <section id="page-strategy" class="page" aria-label="Race strategy" hidden></section>
+  <section id="page-history" class="page" aria-label="History and trends" hidden></section>
+
   <div id="tip" class="tip" role="tooltip" hidden></div>
+  <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+  <div id="profileMenu" class="pm" role="dialog" aria-label="View and profiles" hidden></div>
 
   <div id="layoutBar" class="layout-bar" hidden>
     <span class="lb-text"><b>Arrange cards</b> <span class="muted" id="layoutHint"></span></span>
     <span class="lb-cols" role="group" aria-label="Columns"><span class="muted">Columns</span><span class="chips" id="layoutCols"></span></span>
+    <span class="lb-widths" id="layoutWidths" hidden></span>
     <button type="button" id="layoutReset" class="btn">Reset</button>
+    <button type="button" id="layoutCancel" class="btn" hidden>Cancel</button>
     <button type="button" id="layoutDone" class="btn primary">Done</button>
   </div>
 
@@ -173,6 +201,9 @@
       <div id="importBox" class="imp" hidden></div>
     </form>
   </dialog>
+
+  <dialog id="alertsDlg" class="settings side" aria-label="Alerts"></dialog>
+  <dialog id="profileDlg" class="settings" aria-label="Profile"></dialog>
 
   <dialog id="syncDlg" class="settings">
     <form method="dialog" class="settings-inner">

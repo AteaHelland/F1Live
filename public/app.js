@@ -1,6 +1,16 @@
 import { applyItem, clone, deepMerge, list, sessionKey, stintRanges } from './merge.js';
 import { deletedLaps } from './tracklimits.js';
 import { titleFight, RACE_PTS, SPRINT_PTS } from './title.js';
+import { cleanStints as stintPace, parseLap } from './stints.js';
+import { pitLossFor } from './strategy.js';
+import { penaltiesOf } from './racecontrol.js';
+import { createNav } from './nav.js';
+import { createCompare } from './compare-view.js';
+import { createStrategy } from './strategy-view.js';
+import { createProfiles } from './profiles-view.js';
+import { createAlerts } from './alerts-view.js';
+import { createHistory } from './history-view.js';
+import { builtinProfile } from './profiles.js';
 import { strategyChart, raceTrace, positionChart, sparkline, teleTrace, lapChart, COMPOUND_LETTER } from './charts.js';
 
 const $ = (id) => document.getElementById(id);
@@ -48,8 +58,12 @@ let insStyle = store.get('insStyle', 'tabs'); // tabs | menu | rail | groups | c
 // Standard or Beta view. Beta is opt-in for this browser tab: it's remembered while the tab is
 // open (reloads included), and a new tab starts on Standard.
 let viewMode = (() => { try { return sessionStorage.getItem('f1live-view') === 'beta' ? 'beta' : 'standard'; } catch { return 'standard'; } })();
-const beta = () => viewMode === 'beta';
-const insStyleNow = () => (beta() ? 'cards' : insStyle); // Beta always shows each insight as its own card
+// A profile (profiles-view.js) brings its own layout, on top of the Beta cards. null: none, the usual.
+let profiles = null;
+const profile = () => profiles?.active() || null;
+const beta = () => Boolean(profile()) || viewMode === 'beta';
+// Beta always shows each insight as its own card; a profile says which it wants.
+const insStyleNow = () => (!beta() || profile()?.options.insights === 'tabs' ? (beta() && insStyle === 'cards' ? 'tabs' : insStyle) : 'cards');
 let helpOpen = new Set(store.get('insHelpOpen', []));      // Beta: cards with "how this works" open
 let folded = new Set(store.get('foldedCards', []));        // Beta: cards folded to their title bar
 let layoutHidden = new Set();                              // hidden cards in the layout on screen
@@ -75,6 +89,8 @@ const resCache = new Map();
 let viewing = null;          // a saved session being looked at instead of the live feed
 let sessionList = null;      // saved sessions, for the picker
 let listFresh = false;       // fetched since this page last connected
+let listFailed = false;      // the last try to fetch it went wrong
+let listWaived = false;      // "Show anyway" while the list can't be had: until it comes
 
 // The moment the page is "showing": server time minus the broadcast delay, or the replay clock.
 let replay = null; // { id, start, end, pos, until, playing, speed, wall, loading, gen }
@@ -88,6 +104,8 @@ function connect() {
   const src = es = new EventSource('api/stream');
   es.addEventListener('seen', (e) => mergeSeen(JSON.parse(e.data)));
   es.addEventListener('sessions', () => loadSessionList());
+  es.addEventListener('alert', (e) => { alerts.event(JSON.parse(e.data)); whileHidden(); });
+  es.addEventListener('profiles', (e) => profiles.changed(JSON.parse(e.data).rev));
   es.addEventListener('init', (e) => {
     const d = JSON.parse(e.data);
     offset = d.serverNow - Date.now();
@@ -96,6 +114,9 @@ function connect() {
     listFresh = false;
     loadSessionList();
     loadSchedule();
+    profiles.load();
+    alerts.connected();
+    epoch++;
     state = clone(d.base) || {};
     queue = d.items || [];
     buf = { base: clone(d.base) || {}, items: queue.slice() };
@@ -106,7 +127,7 @@ function connect() {
     drain();
     dirty = true;
   });
-  es.onmessage = (e) => { const item = JSON.parse(e.data); queue.push(item); buf.items.push(item); };
+  es.onmessage = (e) => { const item = JSON.parse(e.data); queue.push(item); buf.items.push(item); whileHidden(); };
   es.addEventListener('hist', (e) => { hist.push(JSON.parse(e.data)); if (hist.length > 8000) hist.splice(0, hist.length - 8000); });
   es.addEventListener('status', (e) => { status = JSON.parse(e.data); checkBuild(); dirty = true; });
   es.onerror = () => {
@@ -120,6 +141,9 @@ function connect() {
     }
   };
 }
+
+// Goes up whenever the page moves to another moment or session, rather than on from where it was.
+let epoch = 0;
 
 function drain() {
   const cutoff = shownNow();
@@ -140,6 +164,7 @@ function drain() {
 // Show the live feed at the current delay: rebuilt from the buffer, no reconnect.
 function applyDelay() {
   if (viewing) return; // a saved session; the live feed picks the delay up on the way back
+  epoch++;
   state = clone(buf.base) || {};
   queue = buf.items.slice();
   teleBuf.clear();
@@ -214,7 +239,7 @@ function unseen() {
 // Right after connecting, the finished session on screen may not be in the list yet. Until the list
 // is here, it counts as not watched.
 function listUnknown() {
-  if (!spoilerFree || status?.demo) return false;
+  if (!spoilerFree || status?.demo || listWaived) return false;
   if (!sessionList) return true;
   const key = sessionKey(state);
   return !listFresh && !viewing && Boolean(key) && OVER.includes(sessionStatus()) && !watchingLive(key) && !sessionList.some((s) => s.key === key);
@@ -232,6 +257,24 @@ function markSeen(id, self = true) {
   insReset(); rpMarksKey = '';
   dirty = true;
 }
+// Is this session (by its id or its key) one that spoiler-free is hiding?
+const hiddenSession = (x) => Boolean(x) && unseen().some((s) => s.id === x || s.key === x);
+// The same for a view that is asked for one session by its id, which can be before the list is here:
+// what isn't known to be watched is covered too. null: it may show. Else the session, with `unknown`
+// while the list is on its way (or `failed`), or `gone` when it isn't in the list.
+const asked = new Set();
+function secretSession(id) {
+  if (!id || !spoilerFree || status?.demo || seen[id]) return null;
+  const hit = unseen().find((s) => s.id === id);
+  if (hit) return hit;
+  if (sessionList?.some((s) => s.id === id)) return null;
+  const code = String(id).split('/').pop();
+  if (listWaived || isPractice({ code })) return null;
+  // Not in the list: saved a moment ago, perhaps. Look once more before saying so.
+  if (sessionList && listFresh && !asked.has(id)) { asked.add(id); listFresh = false; }
+  wantSessionList();
+  return { id, unknown: true, failed: listFailed, gone: Boolean(sessionList && listFresh) };
+}
 // The finished session on the live screen hasn't been watched: keep it behind the front page.
 function spoilerHold() {
   if (!spoilerFree || viewing || !hasSession()) return false;
@@ -246,7 +289,8 @@ function spoilerTick() {
   wantSessionList();
   // Watching live: a session seen running here, with the page in view, counts as watched once it
   // finishes, and the sessions before it count as watched from then on.
-  if (!viewing && hasSession() && document.visibilityState === 'visible') {
+  // Only where its result shows: with Compare or History open, it isn't being watched.
+  if (!viewing && hasSession() && document.visibilityState === 'visible' && (page === 'live' || page === 'strategy')) {
     const key = sessionKey(state), st = sessionStatus();
     const id = sessionList?.find((s) => s.key === key)?.id;
     if (st === 'Started' && feedUp()) {
@@ -306,10 +350,18 @@ function summaryHtml(s) {
   }
   return parts.join('');
 }
+// One hidden session, for the views that show a single one. "Show anyway" counts it (and those
+// before it) as watched.
+const oneCover = (s) => (s.gone ? '<div class="empty">This session isn\'t saved here.</div>' : s.unknown ? unknownCover(s.id) : `<div class="empty spoiler"><span>🙈 Hidden while spoiler-free is on. Not watched yet: <b>${esc(sesLabel(s))}</b></span><button type="button" class="btn sm" data-reveal="${esc(s.id)}">Show anyway</button></div>`);
+// Before the list of sessions is here, and when it can't be had. `what`: the id to show, or '?' for all.
+const unknownCover = (what) => (listFailed ? `<div class="empty spoiler"><span>🙈 The list of sessions couldn't be loaded, so it isn't known whether you've watched this. Trying again every few seconds.</span><button type="button" class="btn sm" data-reveal="${esc(what)}">Show anyway</button></div>`
+  : '<div class="empty spoiler"><span>Checking which sessions you\'ve watched…</span></div>');
 // What covers a results or standings view, or null. `racesOnly`: qualifying doesn't spoil it.
-function spoilerCover(racesOnly) {
-  if (listUnknown()) return { key: 'sp|?', html: '<div class="empty spoiler"><span>Checking which sessions you\'ve watched…</span></div>' };
-  const u = unseen().filter((s) => !racesOnly || ['R', 'S'].includes(s.code));
+function spoilerCover(racesOnly) { return coverFor((s) => !racesOnly || ['R', 'S'].includes(s.code)); }
+// The same for any choice of sessions that would show.
+function coverFor(which) {
+  if (listUnknown()) return { key: `sp|?${listFailed}`, html: unknownCover('?') };
+  const u = unseen().filter(which);
   if (!u.length) return null;
   return {
     key: `sp|${u.map((s) => s.id).join()}`,
@@ -317,8 +369,10 @@ function spoilerCover(racesOnly) {
   };
 }
 document.addEventListener('click', (e) => {
-  if (!e.target.closest('[data-reveal]')) return;
-  for (const s of unseen()) markSeen(s.id);
+  const b = e.target.closest('[data-reveal]');
+  if (!b) return;
+  if (b.dataset.reveal === '?') { listWaived = true; insReset(); dirty = true; } else if (b.dataset.reveal) markSeen(b.dataset.reveal);
+  else for (const s of unseen()) markSeen(s.id);
   homeHtml = '';
 });
 
@@ -326,8 +380,8 @@ function renderHome() {
   if (sessionActive()) homeDismissed = false; // next idle spell starts on the front page again
   const on = homeMode();
   document.body.classList.toggle('home-mode', on);
-  $('home').hidden = !on;
-  if (!on) return;
+  $('home').hidden = !on || page !== 'live';
+  if (!on || page !== 'live') return;
   wantSessionList();
 
   const now = Date.now();
@@ -360,7 +414,7 @@ function renderHome() {
     w.list.push(s);
   }
   const shown = homeAllWeekends ? weekends : weekends.slice(0, 4);
-  const replays = !sessionList ? '<div class="empty small">Loading…</div>'
+  const replays = !sessionList ? `<div class="empty small">${listFailed ? 'Couldn\'t load the saved sessions. Trying again.' : 'Loading…'}</div>`
     : !weekends.length ? '<div class="empty small">Nothing saved yet. Every session is saved here as it runs.</div>'
     : shown.map((w) => `<div class="hm-wk">
         <div class="hm-wk-head"><b>${esc(w.s.year)} · ${esc(weekendLabel(w.s))}</b><span>${esc(w.s.meeting || '')}</span></div>
@@ -376,7 +430,7 @@ function renderHome() {
 
   const hidden = unseen();
   const hold = spoilerHold();
-  const spoil = hidden.length ? `<p class="hint hm-spoil">🙈 Spoiler-free: results are hidden until you've watched <b>${hidden.map((s) => esc(sesLabel(s))).join(', ')}</b>. <button type="button" class="btn sm" data-reveal>Show anyway</button></p>` : '';
+  const spoil = hold && listUnknown() ? unknownCover('?') : hidden.length ? `<p class="hint hm-spoil">🙈 Spoiler-free: results are hidden until you've watched <b>${hidden.map((s) => esc(sesLabel(s))).join(', ')}</b>. <button type="button" class="btn sm" data-reveal>Show anyway</button></p>` : '';
   const html = `<section class="card hm-hero">${hero}</section>
     <section class="card hm-replays"><div class="card-head"><h2>Saved sessions</h2><button type="button" class="btn sm" data-home-dash${hold ? ' disabled title="Hidden until you\'ve watched the last session"' : ''}>Open the full dashboard</button></div>
       <div class="hm-replay-body">${spoil}${replays}</div></section>`;
@@ -395,7 +449,8 @@ function loadSessionList() {
         sessionList = await getJson('api/sessions');
       } while (job.again); // something was saved meanwhile
       listFresh = true;
-    } catch { sessionsRetryAt = Date.now() + 10000; }
+      listFailed = listWaived = false;
+    } catch { listFailed = true; sessionsRetryAt = Date.now() + 10000; }
     sessionsLoading = null;
     dirty = true;
     if ($('sessions').open && $('importBox').hidden) renderSessions();
@@ -412,12 +467,13 @@ $('home').addEventListener('click', (e) => {
   if (e.target.closest('[data-home-dash]')) { homeDismissed = true; dirty = true; return; }
   if (e.target.closest('[data-home-more]')) { homeAllWeekends = true; dirty = true; }
 });
-document.querySelector('.brand')?.addEventListener('click', () => { if (viewing) backToLive(); homeDismissed = false; dirty = true; });
+document.querySelector('.brand')?.addEventListener('click', () => { if (viewing) backToLive(); if (page !== 'live') nav.go('live'); homeDismissed = false; dirty = true; });
 
 // ---------- saved sessions ----------
 // Opening one swaps the page over to that session's data; the live feed is let go until
 // "Back to live" so nothing from it mixes in.
 function resetView() {
+  epoch++;
   queue = [];
   teleBuf.clear();
   posMem.clear();
@@ -434,7 +490,8 @@ async function openArchive(id) {
     if (!res.ok) throw new Error(d.error || res.statusText);
   } catch (e) {
     alert(`Couldn't open that session: ${e.message}`);
-    if (!viewing && !es) { window.history.replaceState(null, '', location.pathname + location.search); connect(); }
+    nav.sync();
+    if (!viewing && !es) connect();
     return;
   }
   if (es) { es.close(); es = null; }
@@ -444,7 +501,8 @@ async function openArchive(id) {
   state = d.info.recorded ? {} : d.state || {};
   hist = d.history?.entries || [];
   resetView();
-  window.history.replaceState(null, '', `#s=${encodeURIComponent(d.id)}`);
+  // Picked while looking at Compare or History: over to the live screen, which shows it.
+  if (page === 'compare' || page === 'history') nav.go('live'); else nav.sync();
   if (d.info.recorded) {
     // The bar shows straight away; the page waits at the start until play is pressed.
     replay = { id: d.id, start: null, end: null, pos: null, until: null, playing: false, speed: store.get('rpSpeed', 1), wall: 0, loading: false, gen: 0, atEnd: true, error: null, endState: d.state || {}, marks: [], maxPos: 0 };
@@ -657,7 +715,7 @@ function backToLive() {
   state = {};
   hist = [];
   resetView();
-  window.history.replaceState(null, '', location.pathname + location.search);
+  nav.sync();
   connect();
 }
 const weekendLabel = (s) => `${s.testing ? 'Testing · ' : s.round ? `R${s.round} · ` : ''}${s.circuit}`;
@@ -1167,29 +1225,13 @@ function cutoff(rows, q) {
 
 // ---------- pit window ----------
 // Rough time lost to a green-flag pit stop, by circuit (adjustable in settings).
-const PIT_LOSS = [
-  ['sakhir', 23], ['bahrain', 23], ['jeddah', 20], ['melbourne', 19], ['albert park', 19], ['suzuka', 22],
-  ['shanghai', 23], ['miami', 20], ['monte carlo', 20], ['monaco', 20], ['catalunya', 22], ['barcelona', 22],
-  ['montreal', 19], ['spielberg', 20], ['silverstone', 21], ['spa', 21], ['hungaroring', 21], ['zandvoort', 20],
-  ['monza', 24], ['madr', 22], ['baku', 21], ['singapore', 28], ['marina bay', 28], ['austin', 21],
-  ['mexico', 22], ['interlagos', 21], ['sao paulo', 21], ['las vegas', 21], ['lusail', 25], ['yas', 22],
-];
-function pitLoss() {
-  if (pitLossManual) return { secs: pitLossManual, source: 'set by you' };
-  const n = String(state.SessionInfo?.Meeting?.Circuit?.ShortName || state.SessionInfo?.Meeting?.Location || '').toLowerCase();
-  const hit = n && PIT_LOSS.find(([k]) => n.includes(k));
-  return hit ? { secs: hit[1], source: 'typical for this circuit' } : { secs: 22, source: 'default' };
-}
+const pitLoss = () => pitLossFor(state, pitLossManual);
 
 const gapSec = (l) => {
   if (String(l?.Position) === '1') return 0;
   const m = /^\+?(\d+(?:\.\d+)?)$/.exec(String(l?.GapToLeader ?? '').trim());
   return m ? Number(m[1]) : null;
 };
-function parseLap(v) {
-  const m = /^(?:(\d+):)?(\d+(?:\.\d+)?)$/.exec(String(v || '').trim());
-  return m ? Number(m[1] || 0) * 60 + Number(m[2]) : null;
-}
 
 // Where each driver would rejoin if they pitted now: their gap to the leader plus the pit loss
 // (less under a safety car or VSC), placed among the cars on the lead lap.
@@ -1221,42 +1263,13 @@ const EYE_ON = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stro
 const EYE_OFF = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.3 4.2M6.6 6.6C3.8 8.4 2 12 2 12s3.6 7 10 7a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>';
 
 // ---------- penalties ----------
-// From race control: "FIA STEWARDS: 5 SECOND TIME PENALTY FOR CAR 44 (HAM) - CAUSING A COLLISION",
-// and later "FIA STEWARDS: PENALTY SERVED - 5 SECOND TIME PENALTY FOR CAR 44 (HAM) - ...".
-function parsePenalty(text) {
-  const m = String(text || '').toUpperCase();
-  if (!/PENALTY|GRID DROP/.test(m) || /NO FURTHER|NOTED|UNDER INVESTIGATION|WILL BE INVESTIGATED/.test(m)) return null;
-  const car = /\bCAR (\d+)/.exec(m)?.[1];
-  if (!car) return null;
-  let x, kind, secs = 0;
-  if ((x = /(\d+) SECOND TIME PENALTY/.exec(m))) { kind = 'time'; secs = Number(x[1]); }
-  else if (/DRIVE[ -]?THROUGH/.test(m)) kind = 'dt';
-  else if ((x = /(\d+) SECOND STOP ?(?:\/|AND|&) ?GO/.exec(m))) { kind = 'sg'; secs = Number(x[1]); }
-  else if (/STOP ?(?:\/|AND|&) ?GO/.test(m)) kind = 'sg';
-  else if ((x = /(\d+)[ -]PLACE GRID/.exec(m))) { kind = 'grid'; secs = Number(x[1]); }
-  else return null;
-  const reason = /\bCAR \d+ \([^)]+\)\s*-\s*(.+)$/.exec(m)?.[1] || '';
-  return { car, kind, secs, reason, served: /PENALTY SERVED/.test(m), withdrawn: /WITHDRAWN|RESCINDED|REVOKED|CANCELLED/.test(m) };
-}
-
+// Read from what race control says (racecontrol.js).
 let penCache = { key: '', list: [] };
 function penalties() {
   const msgs = list(state.RaceControlMessages?.Messages);
   const key = `${sessionKey(state)}|${msgs.length}|${msgs[msgs.length - 1]?.Utc || ''}`;
   if (penCache.key === key) return penCache.list;
-  const out = [];
-  for (const msg of msgs) {
-    const p = parsePenalty(msg.Message);
-    if (!p) continue;
-    if (p.served || p.withdrawn) {
-      // Match the oldest open penalty of the same kind for that car, else any open one.
-      const open = out.filter((o) => o.car === p.car && o.status === 'pending');
-      const hit = open.find((o) => o.kind === p.kind && o.secs === p.secs) || open[0];
-      if (hit) { hit.status = p.served ? 'served' : 'withdrawn'; hit.doneAt = msg.Utc; }
-      continue;
-    }
-    out.push({ ...p, status: 'pending', at: msg.Utc, lap: msg.Lap });
-  }
+  const out = penaltiesOf(msgs);
   penCache = { key, list: out };
   return out;
 }
@@ -2146,6 +2159,12 @@ function traceBands(h) {
   return bands;
 }
 
+// In a profile a card can have a set height: the chart then fills what the rest of the card leaves.
+function sizedHeight(usual, other) {
+  const card = insEl.body.closest('.card');
+  return card.dataset.size ? Math.max(150, insEl.body.clientHeight - other) : usual;
+}
+
 // Lap-based charts on screen, for hover: id -> { scale, tip(lap) -> html }
 const chartReg = {};
 
@@ -2164,7 +2183,7 @@ function renderTrace() {
   const nums = new Set(pick.map(([n]) => n));
   if (fnum && order.some(([n]) => n === fnum)) nums.add(fnum);
   const width = insEl.body.clientWidth - 8;
-  const height = width < 520 ? 230 : 300;
+  const height = sizedHeight(width < 520 ? 230 : 300, 110);
   const byNum = {};
   for (const e of laps) (byNum[e.n] ||= []).push([e.lap, e.gap]);
   const maxLap = Math.max(Number(state.LapCount?.TotalLaps) || 0, ...laps.map((e) => e.lap), 2);
@@ -2203,7 +2222,7 @@ function renderPositions() {
   const nums = new Set((traceFilter ? order.slice(0, traceFilter) : order).map(([n]) => n));
   if (fnum && order.some(([n]) => n === fnum)) nums.add(fnum);
   const width = insEl.body.clientWidth - 8;
-  const height = width < 520 ? 300 : 380;
+  const height = sizedHeight(width < 520 ? 300 : 380, 120);
   const byNum = {};
   for (const e of laps) (byNum[e.n] ||= []).push([e.lap, e.pos]);
   const grids = Object.fromEntries(order.map(([n]) => [n, gridOf(n)]));
@@ -2325,6 +2344,11 @@ function titleBox(rows, who, proj) {
   if (t.decided) {
     lines.push(`<p class="tb-main">🏆 ${proj ? 'As it stands, ' : ''}${L} ${proj ? 'wins' : 'has won'} the ${standings.season} ${what}${t.left ? `: ${pts(t.lead)} clear with ${pts(t.left)} left to win` : ''}.</p>`);
     return `<div class="title-box won"><div class="tb-head">Title fight</div>${lines.join('')}</div>`;
+  }
+  if (t.level) {
+    const all = [t.leader, ...t.vs.map((v) => v.rival)].map((r) => `<b>${esc(r.label)}</b>`);
+    lines.push(`<p class="tb-main">${proj ? 'As it stands: ' : ''}${all.slice(0, -1).join(', ')} and ${all[all.length - 1]} are level on ${pts(t.leader.pts)}, with nothing left to win. Whoever has more wins takes the ${standings.season} ${what}; level there too, second places decide, and so on.</p>`);
+    return `<div class="title-box"><div class="tb-head">Title fight</div>${lines.join('')}</div>`;
   }
   const races = rem.list.filter((x) => x.kind === 'race').length, sprints = rem.list.length - races;
   const closest = t.vs[0];
@@ -2555,11 +2579,27 @@ function renderResults() {
 const tyreChip = (c) => (c ? `<span class="tyre"><span class="t ${esc(c)}"><span>${COMPOUND_LETTER[c] || '?'}</span></span></span>` : '');
 
 // F1's own list of stops: standing-still and pit lane time per stop, oldest first.
+// F1 leaves the lap empty more often than not (20 of 28 stops in a real race): then it's the stop in
+// the history at that time that took as long in the pit lane.
+let pitLog = { key: '', by: {} };
+function pitEntries(num) {
+  const key = `${sessionKey(state)}|${hist.length}|${hist[hist.length - 1]?.t}`;
+  if (pitLog.key !== key) {
+    pitLog = { key, by: {} };
+    for (const e of hist) if (e.k === 'pit' && e.s === sessionKey(state)) (pitLog.by[e.n] ||= []).push(e);
+  }
+  const cut = shownNow();
+  return (pitLog.by[num] || []).filter((e) => e.t <= cut);
+}
 function stopsOf(num) {
-  return list(state.PitStopSeries?.PitTimes?.[num]).map((x) => ({
-    n: num, t: x.Timestamp ? parseUtc(x.Timestamp).getTime() : 0, lap: Number(x.PitStop?.Lap) || 0,
-    box: Number(x.PitStop?.PitStopTime) || 0, dur: Number(x.PitStop?.PitLaneTime) || 0,
-  })).filter((s) => s.lap && (s.box || s.dur));
+  return list(state.PitStopSeries?.PitTimes?.[num]).map((x) => {
+    const s = {
+      n: num, t: x.Timestamp ? parseUtc(x.Timestamp).getTime() : 0, lap: Number(x.PitStop?.Lap) || 0,
+      box: Number(x.PitStop?.PitStopTime) || 0, dur: Number(x.PitStop?.PitLaneTime) || 0,
+    };
+    if (!s.lap) s.lap = pitEntries(num).find((e) => Math.abs(e.t - s.t) < 120000 && Math.abs(e.dur - s.dur) < 0.15)?.lap || 0;
+    return s;
+  }).filter((s) => s.lap && (s.box || s.dur));
 }
 // Under a red flag the cars wait in the pit lane, so a "stop" can last many minutes.
 const stopText = (v) => (!v ? '' : v < 60 ? `${v.toFixed(1)} s` : `${Math.floor(v / 60)}:${String(Math.floor(v % 60)).padStart(2, '0')} min`);
@@ -2732,56 +2772,7 @@ function renderBattles() {
 // Average of clean laps per tyre stint, and how lap times drift as the stint goes on.
 // Left out: lap 1, out and in laps around pit stops, laps under SC, VSC or red flag,
 // and laps more than 7% slower than the driver's median in that stint (traffic, cool-down).
-function cleanStints() {
-  const h = shownHist();
-  const app = state.TimingAppData?.Lines || {};
-  const race = isRaceSession();
-  // Laps (by leader lap) touched by a neutralisation.
-  const dirty = new Set();
-  let cur = '1', from = 0;
-  const mark = (a, b) => { for (let k = a; k <= b + 1; k++) dirty.add(k); };
-  for (const e of h.filter((x) => x.k === 'ts')) {
-    if (['4', '5', '6', '7'].includes(cur)) mark(from, e.lap || from);
-    cur = e.status; from = e.lap || 0;
-  }
-  if (['4', '5', '6', '7'].includes(cur)) mark(from, 999);
-  const pitLaps = {};
-  for (const e of h) if (e.k === 'pit') (pitLaps[e.n] ||= new Set()).add(e.lap);
-  const laps = {};
-  for (const e of h) if (e.k === 'lap' && e.time) (laps[e.n] ||= []).push(e);
-  const out = [];
-  for (const [num, ls] of Object.entries(laps)) {
-    const ranges = stintRanges(app[num]?.Stints);
-    if (!ranges.length) continue;
-    ranges.forEach((r, si) => {
-      const inStint = ls.filter((e) => e.lap > r.from && e.lap <= r.to);
-      let pts = inStint.filter((e) => {
-        if (race && e.lap <= 1) return false;
-        if (e.lap === r.from + 1) return false; // out lap
-        if (si < ranges.length - 1 && e.lap === r.to) return false; // in lap
-        if (pitLaps[num]?.has(e.lap) || pitLaps[num]?.has(e.lap - 1)) return false;
-        if (race && dirty.has(e.lap)) return false;
-        return true;
-      }).map((e) => ({ lap: e.lap, t: parseLap(e.time) })).filter((p) => p.t > 0);
-      if (pts.length < 3) return;
-      const sorted = pts.map((p) => p.t).sort((a, b) => a - b);
-      const med = sorted[Math.floor(sorted.length / 2)];
-      pts = pts.filter((p) => p.t <= med * 1.07);
-      if (pts.length < 3) return;
-      const n = pts.length;
-      const avg = pts.reduce((a, p) => a + p.t, 0) / n;
-      let slope = null;
-      if (n >= 4) {
-        const mx = pts.reduce((a, p) => a + p.lap, 0) / n;
-        let num2 = 0, den = 0;
-        for (const p of pts) { num2 += (p.lap - mx) * (p.t - avg); den += (p.lap - mx) ** 2; }
-        slope = den ? num2 / den : null;
-      }
-      out.push({ num, stint: si + 1, compound: r.compound, fresh: r.fresh, laps: n, of: r.to - r.from, avg, best: sorted[0], slope });
-    });
-  }
-  return out;
-}
+const cleanStints = () => stintPace(state, shownHist(), { race: isRaceSession() });
 
 const fmtLap = (t) => (t >= 60 ? `${Math.floor(t / 60)}:${(t % 60).toFixed(3).padStart(6, '0')}` : t.toFixed(3));
 function renderPace() {
@@ -2936,7 +2927,7 @@ function renderH2H() {
     if (gaps.length) {
       const vals = gaps.map(([, g]) => g);
       const m = Math.max(1, ...vals.map(Math.abs));
-      const gc = lapChart([{ label: 'Gap', color: 'var(--text)', points: gaps }], { id: 'h2hGap', width, height: width < 520 ? 160 : 190, maxLap, yMin: Math.min(0, ...vals) - 0.3, yMax: Math.max(0, ...vals) + 0.3, yFmt: (v) => (Math.abs(v) < 1e-9 ? '0' : `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(m < 5 ? 1 : 0)}`), zero: true, label: 'Gap between the two drivers' });
+      const gc = lapChart([{ label: 'Gap', color: 'var(--text)', points: gaps }], { id: 'h2hGap', width, height: width < 520 ? 160 : 190, maxLap, yMin: Math.min(0, ...vals) - 0.3, yMax: Math.max(0, ...vals) + 0.3, yFmt: (v, digits) => (Math.abs(v) < 1e-9 ? '0' : `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(digits)}`), zero: true, label: 'Gap between the two drivers' });
       chartReg.h2hGap = { scale: gc.scale, tip: (lap) => { const g = gaps.find((p) => p[0] === lap)?.[1]; return `<b>Lap ${lap}</b><div>${g == null ? '<span class="muted">No data</span>' : `${esc(g >= 0 ? tlaOf(a) : tlaOf(b))} ahead by ${Math.abs(g).toFixed(1)} s`}</div>`; } };
       charts = `<h3 class="sub-h">Gap between them <span class="muted">· above 0: ${esc(tlaOf(a))} ahead, below: ${esc(tlaOf(b))} ahead</span></h3><div class="trace-wrap">${gc.svg}</div>`;
     } else {
@@ -3025,7 +3016,7 @@ function hideTip() {
   tip.hidden = true;
   hideCross();
 }
-for (const body of document.querySelectorAll('.ins-body')) {
+function tipsIn(body) {
   body.addEventListener('pointermove', (ev) => {
     const st = ev.target.closest('[data-tip]');
     if (st) return showTip(ev, esc(st.dataset.tip));
@@ -3040,6 +3031,7 @@ for (const body of document.querySelectorAll('.ins-body')) {
     if (st) showTip(ev, esc(st.dataset.tip)); else if (ev.target.closest('svg[data-chart]')) chartHover(ev);
   });
 }
+for (const body of document.querySelectorAll('.ins-body')) tipsIn(body);
 document.addEventListener('pointerdown', (ev) => { if (ev.pointerType !== 'mouse' && !ev.target.closest?.('[data-tip], svg[data-chart]')) hideTip(); });
 window.addEventListener('scroll', () => { if (!tip.hidden) hideTip(); }, { passive: true, capture: true });
 
@@ -3554,9 +3546,12 @@ setInterval(updateWake, 5000); // follows sessions starting and ending
 // next column and hidden. Wide and narrow screens keep separate layouts, saved in this browser.
 const CARDS = {
   towerCard: 'Timing', insCard: 'Insights', mapCard: 'Track map', teleCard: 'Telemetry',
-  rcCard: 'Race control', radioCard: 'Team radio', weekendCard: 'Next race weekend',
+  rcCard: 'Race control', radioCard: 'Team radio', weekendCard: 'Next race weekend', strategyCard: 'Race strategy',
   ...Object.fromEntries(INS.map((v) => [`ins-${v.id}`, v.label])),
 };
+// Cards only a profile can show; the usual layouts don't know them.
+const PROFILE_ONLY = ['strategyCard'];
+const cardIds = () => Object.keys(CARDS).filter((id) => profile() || !PROFILE_ONLY.includes(id));
 const MAX_COLS = 5;
 const INS_IDS = INS.map((v) => `ins-${v.id}`);
 // With the "Cards" insights style, these start out shown; the others are one tap away.
@@ -3570,7 +3565,7 @@ const DEFAULT_WIDE_BETA = { cols: [['towerCard', 'ins-strategy', 'ins-trace', 'i
 const DEFAULT_NARROW_BETA = { cols: [['towerCard', 'mapCard', 'teleCard', 'rcCard', 'radioCard', 'ins-strategy', 'ins-battles', 'ins-trace', 'ins-positions',
   'ins-pits', 'ins-overtakes', 'ins-pace', 'ins-h2h', 'ins-speeds', 'ins-standings', 'ins-results', 'weekendCard', 'insCard']], hidden: [] };
 // A card missing from a layout has no place on the page and stops arranging halfway.
-for (const d of [DEFAULT_WIDE_BETA, DEFAULT_NARROW_BETA]) d.cols[d.cols.length - 1].push(...Object.keys(CARDS).filter((id) => !d.cols.flat().includes(id)));
+for (const d of [DEFAULT_WIDE_BETA, DEFAULT_NARROW_BETA]) d.cols[d.cols.length - 1].push(...Object.keys(CARDS).filter((id) => !PROFILE_ONLY.includes(id) && !d.cols.flat().includes(id)));
 const narrowMQ = window.matchMedia('(max-width: 980px)');
 let editing = false;
 let cardHeights = {}; // measured before arranging, when the cards are collapsed to title bars
@@ -3591,6 +3586,7 @@ function getSaved() {
 const defaultLayout = () => clone(beta() ? (narrowMQ.matches ? DEFAULT_NARROW_BETA : DEFAULT_WIDE_BETA) : (narrowMQ.matches ? DEFAULT_NARROW : DEFAULT_WIDE));
 
 function getLayout(n) {
+  if (profile()) return profileLayout(n);
   const all = getSaved();
   const want = n || all.n;
   const saved = all.byCols[want];
@@ -3601,9 +3597,19 @@ function getLayout(n) {
   return normalize(saved);
 }
 
+// The profile's layout for this screen, with any card it doesn't mention at the end, hidden.
+function profileLayout(n) {
+  const g = profiles.grid(narrowMQ.matches), ids = cardIds(), had = new Set();
+  const cols = g.cols.map((c) => c.filter((id) => ids.includes(id) && !had.has(id) && had.add(id)));
+  const rest = ids.filter((id) => !had.has(id));
+  cols[cols.length - 1].push(...rest);
+  const L = { cols, hidden: [...g.hidden, ...rest], widths: cols.map((_, i) => g.widths?.[i] || 1), size: { ...g.size } };
+  return n && n !== cols.length ? { ...L, ...spread(L, n), widths: Array.from({ length: n }, (_, i) => L.widths[i] || 1) } : L;
+}
+
 function normalize(saved) {
   const def = defaultLayout();
-  const ids = Object.keys(CARDS);
+  const ids = cardIds();
   const seen = new Set();
   const keep = (arr) => (arr || []).filter((id) => ids.includes(id) && !seen.has(id) && seen.add(id));
   // Layouts saved before columns could be chosen have { main, side }.
@@ -3629,7 +3635,8 @@ function normalize(saved) {
   return L;
 }
 
-function gridColumns(n) {
+function gridColumns(n, widths) {
+  if (widths) return widths.map((w) => `minmax(0, ${w}fr)`).join(' ');
   // The first column holds the timing tower by default, so it gets a bit more room.
   if (n === 1) return 'minmax(0, 1fr)';
   if (n === 2) return 'minmax(0, 1.45fr) minmax(320px, 1fr)';
@@ -3640,17 +3647,20 @@ function applyLayout() {
   const L = getLayout();
   const grid = $('grid');
   const n = L.cols.length;
+  if (!profile()) for (const id of PROFILE_ONLY) $(id).classList.add('user-hidden');
+  applyDensity();
   let colEls = [...grid.querySelectorAll(':scope > .col')];
   while (colEls.length < n) { const c = document.createElement('div'); c.className = 'col'; grid.append(c); colEls.push(c); }
   colEls.forEach((c, i) => { c.hidden = i >= n; });
-  grid.style.setProperty('--grid-cols', gridColumns(n));
-  grid.style.setProperty('--grid-max', n <= 2 ? '1600px' : `${Math.max(1600, n * 520)}px`);
+  grid.style.setProperty('--grid-cols', gridColumns(n, L.widths));
+  grid.style.setProperty('--grid-max', L.widths ? 'none' : n <= 2 ? '1600px' : `${Math.max(1600, n * 520)}px`);
   grid.dataset.cols = String(n);
   L.cols.forEach((ids, ci) => ids.forEach((id, i) => {
     const el = $(id);
     if (el.parentElement !== colEls[ci]) colEls[ci].append(el);
     el.style.order = String(ci * 100 + i); // keeps column order when a phone flattens the grid
-    const hidden = L.hidden.includes(id);
+    const hidden = L.hidden.includes(id), size = L.size?.[id];
+    if (size && size !== 'auto') el.dataset.size = size; else delete el.dataset.size;
     el.classList.toggle('user-hidden', hidden && !editing);
     el.classList.toggle('edit-hidden', hidden && editing);
     el.classList.toggle('folded', beta() && folded.has(id) && !editing);
@@ -3661,7 +3671,7 @@ function applyLayout() {
   sessionNoteKey = null;
   for (const b of document.querySelectorAll('#layoutCols [data-cols]')) {
     b.classList.toggle('on', Number(b.dataset.cols) === n);
-    b.classList.toggle('saved', Boolean(getSaved().byCols[b.dataset.cols]));
+    b.classList.toggle('saved', !profile() && Boolean(getSaved().byCols[b.dataset.cols]));
   }
   if (editing) renderLayoutHint();
   if (editing) renderLayoutControls(L);
@@ -3669,7 +3679,29 @@ function applyLayout() {
   dirty = true;
 }
 
+// Text and row size of a profile. "Large" is for reading from a sofa: the whole grid is scaled to the
+// screen, and the timing rows share its height, so the full order fits without scrolling.
+function applyDensity() {
+  const p = profile(), d = p?.options.density || 'normal', slim = p?.options.header === 'slim';
+  document.body.dataset.density = d;
+  document.body.dataset.header = slim ? 'slim' : 'full';
+  document.body.dataset.profile = p ? p.base : '';
+  const zoom = d === 'large' ? Math.min(3, Math.max(1.15, Math.min(window.innerWidth / 1280, window.innerHeight / 620))) : 1;
+  const grid = $('grid');
+  grid.style.setProperty('--zoom', zoom.toFixed(3));
+  // From the top of the grid down: the replay bar takes its share when it's there.
+  const above = grid.getBoundingClientRect().top + window.scrollY || document.querySelector('.top').offsetHeight;
+  const cars = sizedFor.cars = carCount(), room = window.innerHeight - above;
+  sizedFor.above = Boolean(replay);
+  grid.style.setProperty('--row', `${Math.max(24, Math.min(38, Math.floor((room / zoom - 32 - 72) / cars)))}px`);
+  grid.style.setProperty('--half', `${Math.floor((room - 48 * zoom) / 2)}px`);
+}
+const sizedFor = { cars: 0, above: false };
+const carCount = () => Math.max(20, Object.keys(state.TimingData?.Lines || {}).length);
+const fitDensity = () => { if (profile()?.options.density === 'large' && (sizedFor.cars !== carCount() || sizedFor.above !== Boolean(replay))) applyDensity(); };
+
 function saveLayout(L) {
+  if (profile()) { profiles.setGrid(narrowMQ.matches, { cols: L.cols, hidden: L.hidden, widths: L.widths, size: L.size }); applyLayout(); return; }
   const all = getSaved();
   const n = L.cols.length;
   store.set(layoutKey(), { n, byCols: { ...all.byCols, [n]: L } });
@@ -3681,6 +3713,7 @@ function saveLayout(L) {
 function setColumns(n) {
   const L = getLayout();
   if (L.cols.length === n) return;
+  if (profile()) return saveLayout(getLayout(n));
   const all = getSaved();
   if (all.byCols[n]) {
     store.set(layoutKey(), { ...all, n });
@@ -3707,7 +3740,8 @@ function spread(L, n) {
 
 function renderLayoutControls(L) {
   const n = L.cols.length;
-  for (const id of Object.keys(CARDS)) {
+  renderWidths(L);
+  for (const id of cardIds()) {
     const el = $(id);
     let ctl = el.querySelector(':scope > .lay-ctl');
     if (!ctl) {
@@ -3725,6 +3759,7 @@ function renderLayoutControls(L) {
       // Beta: drag the grip (or the bar, with a mouse) to move a card; the eye hides or shows it.
       ctl.innerHTML = `<button type="button" class="lay-grip" data-grip="${id}" aria-label="Move ${esc(CARDS[id])}: drag, or use the arrow keys" title="Drag to move">${GRIP_SVG}</button>
         ${name}
+        ${L.size ? `<select class="sel lay-size" data-size-of="${id}" aria-label="Height of ${esc(CARDS[id])}" title="Height">${SIZES.map(([v, l]) => `<option value="${v}"${(L.size[id] || 'auto') === v ? ' selected' : ''}>${l}</option>`).join('')}</select>` : ''}
         <button type="button" class="lay-eye${hidden ? ' off' : ''}" data-lay="hide" data-card="${id}" aria-pressed="${hidden}" aria-label="${hidden ? 'Show' : 'Hide'} ${esc(CARDS[id])}" title="${hidden ? 'Hidden · tap to show' : 'Shown · tap to hide'}">${hidden ? EYE_OFF_SVG : EYE_SVG}</button>`;
       continue;
     }
@@ -3738,6 +3773,30 @@ function renderLayoutControls(L) {
       </span>`;
   }
 }
+
+const SIZES = [['auto', 'Auto'], ['s', 'S'], ['m', 'M'], ['l', 'L'], ['xl', 'XL']];
+// Column widths against each other, 1 to 4 (profiles, two columns or more).
+function renderWidths(L) {
+  const el = $('layoutWidths'), on = Boolean(L.widths) && L.cols.length > 1;
+  el.hidden = !on;
+  if (!on) return;
+  el.innerHTML = `<span class="muted">Widths</span>${L.widths.map((w, i) => `<span class="lw" role="group" aria-label="Width of column ${i + 1}"><button type="button" data-width="${i},-1" aria-label="Column ${i + 1} narrower"${w <= 1 ? ' disabled' : ''}>−</button><b>${w}</b><button type="button" data-width="${i},1" aria-label="Column ${i + 1} wider"${w >= 4 ? ' disabled' : ''}>+</button></span>`).join('')}`;
+}
+$('layoutWidths').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-width]');
+  if (!b) return;
+  const [i, by] = b.dataset.width.split(',').map(Number), L = getLayout();
+  L.widths[i] = Math.min(4, Math.max(1, L.widths[i] + by));
+  saveLayout(L);
+  $('layoutWidths').querySelector(`[data-width="${i},${by}"]`)?.focus();
+});
+$('grid').addEventListener('change', (e) => {
+  const id = e.target.dataset?.sizeOf;
+  if (!id) return;
+  const L = getLayout();
+  L.size[id] = e.target.value;
+  saveLayout(L);
+});
 
 function layoutAction(act, id) {
   const L = getLayout();
@@ -3770,7 +3829,7 @@ function insertAtVisible(arr, id, pos) {
 
 function renderLayoutHint() {
   const n = getLayout().cols.length;
-  $('layoutHint').textContent = `· ${narrowMQ.matches ? 'this screen size' : 'wide screens'} · ${n} column${n > 1 ? 's' : ''}`;
+  $('layoutHint').textContent = `· ${profile() ? `${profile().name} · ` : ''}${narrowMQ.matches ? 'this screen size' : 'wide screens'} · ${n} column${n > 1 ? 's' : ''}`;
   $('layoutReset').title = `Reset the ${n}-column layout`;
 }
 const GRIP_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><circle cx="9" cy="6" r="1.7"/><circle cx="15" cy="6" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="18" r="1.7"/><circle cx="15" cy="18" r="1.7"/></svg>';
@@ -3868,10 +3927,12 @@ $('grid').addEventListener('keydown', (e) => {
   $(id).querySelector('.lay-grip')?.focus();
 });
 
-function setEditing(on) {
-  if (on) cardHeights = Object.fromEntries(Object.keys(CARDS).map((id) => [id, $(id).offsetHeight]));
+function setEditing(on, save = true) {
+  if (on) cardHeights = Object.fromEntries(cardIds().map((id) => [id, $(id).offsetHeight]));
+  if (profile() && on !== editing) { if (on) profiles.begin(); else profiles.end(save); }
   editing = on;
   document.body.classList.toggle('editing', on);
+  $('layoutCancel').hidden = !on || !profile();
   $('layoutBar').hidden = !on;
   $('layoutBtn').classList.toggle('on', on);
   renderLayoutHint();
@@ -3920,25 +3981,34 @@ $('grid').addEventListener('click', (e) => {
 // Standard / Beta switch in the header.
 function renderViewBtn() {
   const b = $('viewBtn');
+  b.hidden = Boolean(profile()); // the profile says how it looks; the view menu has the way back
   b.setAttribute('aria-pressed', String(beta()));
   b.classList.toggle('on', beta());
   b.title = beta() ? 'You are on the Beta view. Tap to go back to Standard.' : 'Try the Beta view (remembered in this browser tab)';
 }
-$('viewBtn').addEventListener('click', () => {
+$('viewBtn').addEventListener('click', () => setViewMode(viewMode === 'beta' ? 'standard' : 'beta'));
+function setViewMode(mode) {
   if (editing) setEditing(false);
-  viewMode = beta() ? 'standard' : 'beta';
+  viewMode = mode;
   try { sessionStorage.setItem('f1live-view', viewMode); } catch {}
-  document.body.dataset.view = viewMode;
+  viewChanged();
+  window.scrollTo({ top: 0 });
+}
+// Another view or profile: everything about how the cards look follows.
+function viewChanged() {
+  document.body.dataset.view = beta() ? 'beta' : 'standard';
   renderViewBtn();
   insNavKey = '';
   renderInsStyle();
+  if (editing) for (const c of document.querySelectorAll('.lay-ctl')) c.remove();
   applyLayout();
-  window.scrollTo({ top: 0 });
-});
+}
 
 $('layoutBtn').addEventListener('click', () => setEditing(!editing));
 $('layoutDone').addEventListener('click', () => setEditing(false));
+$('layoutCancel').addEventListener('click', () => setEditing(false, false));
 $('layoutReset').addEventListener('click', () => {
+  if (profile()) { profiles.setGrid(narrowMQ.matches, clone(profiles.fresh(narrowMQ.matches))); applyLayout(); return; }
   const all = getSaved();
   const n = getLayout().cols.length;
   const byCols = { ...all.byCols };
@@ -3951,18 +4021,85 @@ $('grid').addEventListener('click', (e) => {
   if (b) { e.stopPropagation(); layoutAction(b.dataset.lay, b.dataset.card); }
 }, true);
 narrowMQ.addEventListener('change', () => { if (editing) for (const c of document.querySelectorAll('.lay-ctl')) c.remove(); applyLayout(); });
-document.body.dataset.ins = insStyleNow();
-document.body.dataset.view = viewMode;
-renderViewBtn();
-applyLayout();
+profiles = createProfiles({ esc, store, clone, toast: (t) => alerts.toast(t) }, {
+  menu: $('profileMenu'), btn: $('profileBtn'), dialog: $('profileDlg'), onChange: viewChanged, arrange: () => { if (page !== 'live') nav.go('live'); setEditing(true); },
+  viewMode: () => viewMode, setViewMode,
+  // A new profile starts as the page looks now, on both kinds of screen.
+  currentLayout: () => {
+    const L = getLayout(), key = narrowMQ.matches ? 'narrow' : 'wide', other = key === 'wide' ? 'narrow' : 'wide';
+    const def = builtinProfile('custom').layout;
+    const cards = insStyleNow() === 'cards', off = cards ? ['insCard'] : INS_IDS;
+    return { layout: { [key]: { cols: L.cols, hidden: [...new Set([...L.hidden, ...off])], widths: L.cols.length === 2 ? [3, 2] : L.cols.map(() => 1) }, [other]: def[other] }, options: { density: 'normal', header: 'full', insights: cards ? 'cards' : 'tabs' } };
+  },
+});
+viewChanged();
+window.addEventListener('resize', () => { if (profile()) applyDensity(); });
+
+// ---------- views: Live, Compare, Strategy, History ----------
+// The other views are modules of their own. They get this object instead of reaching into the page:
+// what's on screen (state and history, already behind the delay or the replay), the spoiler rules,
+// and the few helpers that keep them looking and reading the same.
+const ctx = {
+  $, esc, store, getJson, send: tokenFetch, touch: () => { dirty = true; }, clone,
+  get state() { return state; }, get viewing() { return viewing; }, get replay() { return replay; }, get status() { return status; },
+  get sessions() { return sessionList; }, get epoch() { return epoch; }, get listFailed() { return listFailed; }, get standings() { return standings; }, get fav() { return fav; }, get page() { return page; }, get delay() { return delay; },
+  wantSessions: () => wantSessionList(), openSession: (id) => { if (viewing?.id === id) nav.go('live'); else openArchive(id); }, openSessions,
+  shownNow, shownHist, liveNow: () => Date.now() + offset - delay * 1000, toast: (t) => alerts.toast(t), hasSession, isLive, isRace: isRaceSession, sessionType, sessionName, sessionOver, runningOrder, qInfo,
+  sessionKey: () => sessionKey(state), pitLossManual: () => pitLossManual,
+  // A colour from the server, for a style attribute: six digits or nothing.
+  hex: (c, other = 'var(--line)') => (/^#?[0-9a-f]{6}$/i.test(c || '') ? `#${c.replace('#', '')}` : other),
+  tlaOf, colorOf, numOfTla, favNum, dashedSet, drivers: DL,
+  unseen, hiddenSession, secretSession, spoilerHold,
+  // Might something that isn't in the list be a session that just ended?
+  listStale: () => spoilerFree && !status?.demo && !listWaived && !listFresh, spoilerCover, coverFor,
+  // The session that is on, as far as this screen has got: a server answer about it would run ahead.
+  runningKey: () => (!viewing && hasSession() && !sessionOver() ? sessionKey(state) : null), listUnknown, oneCover, sesLabel, weekendLabel,
+  fmtDay, fmtTime, fmtTimeSec, fmtLap,
+  // A lap time on a scale: a tenth at least, and as many digits as its steps need.
+  lapTick: (v, digits) => { const t = fmtLap(v); return t.slice(0, t.length - 3 + Math.min(3, Math.max(1, digits))); }, parseLap, fmtDelay, speedVal, speedUnit, tempStr, tyreChip, stopText, traceBands,
+  showTip, hideTip, chartReg, reduced: () => window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+  sync: (p) => nav.sync(p), go: (v, o) => nav.go(v, o),
+};
+let page = 'live';
+const stratCard = createStrategy(ctx, $('strategyBody'), { card: true });
+tipsIn($('strategyBody'));
+const renderStratCard = () => { const c = $('strategyCard').classList; if (!editing && !c.contains('user-hidden') && !c.contains('folded')) stratCard.render(); };
+const pages = { compare: createCompare(ctx, $('page-compare')), strategy: createStrategy(ctx, $('page-strategy')), history: createHistory(ctx, $('page-history')) };
+function applyRoute(r, why) {
+  const from = page;
+  if (editing && r.view !== 'live') setEditing(false);
+  page = r.view;
+  document.body.dataset.page = page;
+  for (const [v, x] of Object.entries(pages)) {
+    $(`page-${v}`).hidden = v !== page;
+    if (v === from && v !== page) x.hide?.();
+  }
+  hideTip();
+  if (page === 'live' || page === 'strategy') {
+    if (r.session && r.session !== viewing?.id) openArchive(r.session);
+    else if (!r.session && why === 'back' && viewing) backToLive();
+  }
+  if (page === 'live') insReset(); // drawn for the width the cards had
+  else pages[page].show(r.params, why);
+  dirty = true;
+}
+const alerts = createAlerts(ctx, { btn: $('alertsBtn'), count: $('alertsCount'), dialog: $('alertsDlg'), toasts: $('toasts') });
+const nav = createNav({ el: $('views'), session: () => viewing?.id || null, apply: applyRoute });
+// Hover and touch for the charts in these views, as in the cards.
+for (const v of Object.keys(pages)) tipsIn($(`page-${v}`));
 
 // ---------- loop ----------
 // Each part renders on its own: an error in one card is reported and the rest keep updating.
+// The live cards only draw while the live screen shows; another view draws itself instead.
+const onLive = (fn) => () => { if (page === 'live') fn(); };
 const PARTS = [
-  ['front page', renderHome], ['header', renderHeader], ['header', renderNext], ['next race weekend', renderWeekend], ['timing', renderTower],
-  ['track map', renderMap], ['telemetry', renderTele], ['race control', renderRC], ['penalties', renderPenalties], ['deleted laps', renderDeleted], ['team radio', renderRadio],
-  ['insights', renderInsights], ['replay', renderReplay], ['settings', () => { if ($('settings').open) { renderSettings(); renderSpoilState(); } }],
-  ['spoiler-free', spoilerTick],
+  ['front page', renderHome], ['header', renderHeader], ['header', renderNext],
+  ...[['next race weekend', renderWeekend], ['timing', renderTower],
+    ['track map', renderMap], ['telemetry', renderTele], ['race control', renderRC], ['penalties', renderPenalties], ['deleted laps', renderDeleted], ['team radio', renderRadio],
+    ['insights', renderInsights], ['race strategy', renderStratCard]].map(([n, fn]) => [n, onLive(fn)]),
+  ...Object.entries(pages).map(([v, x]) => [v, () => { if (page === v) x.render(); }]),
+  ['replay', renderReplay], ['profile', fitDensity], ['settings', () => { if ($('settings').open) { renderSettings(); renderSpoilState(); } }],
+  ['spoiler-free', spoilerTick], ['alerts', alerts.tick],
 ];
 const failing = new Map(); // part -> message
 function render() {
@@ -3986,6 +4123,18 @@ function showErrors() {
   el.textContent = `Display problem in ${[...failing].map(([n, m]) => `${n} (${m})`).join(', ')}. The rest of the page keeps updating.`;
 }
 
+// A page nobody sees gets no frames to draw in, and its timers run once a second, later once a
+// minute. Alerts have to go on all the same: a timer sees to them, and so does everything the live
+// feed sends, which comes without such limits.
+let hiddenAt = 0;
+function whileHidden() {
+  if (!document.hidden && document.visibilityState !== 'hidden') return;
+  if (Date.now() - hiddenAt < 900) return;
+  hiddenAt = Date.now();
+  drain();
+  try { alerts.tick(); } catch (e) { console.error('f1live: alerts failed', e); }
+}
+setInterval(whileHidden, 1000);
 setInterval(drain, 200);
 setInterval(() => { dirty = true; }, 1000); // clocks and countdowns
 setInterval(loadSchedule, 10 * 60000);
@@ -4001,5 +4150,5 @@ for (const ev of ['pointerup', 'pointercancel']) document.addEventListener(ev, (
 })();
 
 loadSchedule();
-if (location.hash.startsWith('#s=')) openArchive(decodeURIComponent(location.hash.slice(3)));
-else connect();
+nav.start(); // opens a saved session when the address names one
+if (!nav.session()) connect();

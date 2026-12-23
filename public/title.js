@@ -18,6 +18,8 @@ export function titleFight(rows, remaining, who = 'driver') {
   const rivals = rest.filter((r) => r.pts + left >= leader.pts);
   if (!rivals.length) return { decided: true, leader, lead: leader.pts - rest[0].pts, left };
   const next = remaining[0];
+  // Level on points and nothing left to run: wins decide, which these numbers don't hold.
+  if (!next) return { decided: false, level: true, leader, left: 0, after: 0, next: null, weekend: [], weekendMax: 0, vs: rivals.map((r) => ({ rival: r, lead: 0, need: 1 })), canClinch: false, table: null };
   const weekend = remaining.filter((s) => s.round === next.round);
   const weekendMax = sum(weekend);
   const after = left - weekendMax; // still to win once the next round is over
