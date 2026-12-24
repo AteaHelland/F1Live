@@ -5,7 +5,8 @@
 import { list } from './merge.js';
 import { deletedLaps } from './tracklimits.js';
 import { lapStints, neutralTimes, parseLap, pitLapsOf } from './stints.js';
-import { lapStack, lapChart, strategyChart, dashList, swatch, patch } from './charts.js';
+import { shaped } from './ask.js';
+import { lapStack, lapChart, strategyChart, dashList, swatch, patch, kind, source } from './charts.js';
 
 const MAX = 6;
 const NOW = 'now'; // the session on screen, in the address
@@ -143,7 +144,8 @@ export function createCompare(ctx, root) {
     if (data.has(id)) return;
     data.set(id, { loading: true });
     try {
-      const d = await ctx.getJson(`api/compare/laps?id=${encodeURIComponent(id)}`);
+      const d = shaped(await ctx.getJson(`api/compare/laps?id=${encodeURIComponent(id)}`), 'drivers');
+      shaped(d.laps);
       d.drivers = d.drivers.map((x) => ({ ...x, num: String(x.num), color: ctx.hex(x.color, '#888') }));
       d.parts = {};
       const now = ctx.liveNow(); // not before the broadcast has got there
@@ -154,7 +156,7 @@ export function createCompare(ctx, root) {
       }
       data.set(id, d);
       while (data.size > 6) data.delete([...data.keys()].find((k) => k !== sel.s && k !== sel.b));
-    } catch (e) { data.set(id, { error: e.message, at: Date.now() }); }
+    } catch (e) { data.set(id, { error: e.message, tooMany: e.status === 429, at: Date.now() }); }
     ctx.touch();
   }
   function get(id) {
@@ -162,7 +164,8 @@ export function createCompare(ctx, root) {
     if (isLocal(id)) return usable() ? localData() : { error: 'Nothing on screen to compare yet.' };
     const r = realId(id);
     const d = data.get(r);
-    if (d?.error && Date.now() - d.at > 30000) data.delete(r);
+    // "Too many requests" has been tried twice by then: that waits for a tap.
+    if (d?.error && !d.tooMany && Date.now() - d.at > 30000) data.delete(r);
     if (!data.has(r)) load(r);
     return data.get(r);
   }
@@ -236,7 +239,7 @@ export function createCompare(ctx, root) {
       const [ref, ...rest] = key.split('|');
       const url = `api/compare/telemetry?ref=${encodeURIComponent(ref)}${rest.map((x) => `&with=${encodeURIComponent(x)}`).join('')}&points=400`;
       try {
-        const d = await ctx.getJson(url);
+        const d = shaped(await ctx.getJson(url), 'traces');
         mine.data = d;
         teles.set(key, d);
         while (teles.size > 8) teles.delete(teles.keys().next().value);
@@ -269,18 +272,19 @@ export function createCompare(ctx, root) {
         ${ctx.sessions?.some((s) => others(s) && !same(s)) ? `<optgroup label="Other circuits (lap times only)">${ctx.sessions.filter((s) => others(s) && !same(s)).slice(0, 200).map((s) => `<option value="${esc(s.id)}"${s.id === sel.b ? ' selected' : ''}>${esc(`${s.year} ${s.circuit} · ${s.name}`)}</option>`).join('')}</optgroup>` : ''}</select></label>
       ${ctx.viewing && onScreen(sel.s) && !ctx.secretSession(ctx.viewing.id) && ctx.replay ? `<div class="chips cv-upto" role="group" aria-label="How much of the replay"><button type="button" class="chip-btn${sel.whole ? '' : ' on'}" data-cv-whole="0" aria-pressed="${!sel.whole}">Up to the replay</button><button type="button" class="chip-btn${sel.whole ? ' on' : ''}" data-cv-whole="1" aria-pressed="${sel.whole}">Whole session</button></div>` : ''}`);
   }
+  const againBtn = '<button type="button" class="btn sm" data-cv-again>Try again</button>';
   function renderDrivers() {
     const groups = [[false, sel.s], [true, sel.b]].filter(([, id]) => id);
     const model = groups.map(([b, id]) => {
       const h = hidden(id), d = h ? null : get(id);
-      return { b, id, h, err: d?.error, loading: !h && (!d || d.loading), ds: (d?.drivers || []).map((x) => [x.num, x.tla, x.color, (d.laps?.[x.num] || []).some((l) => l.secs)]) };
+      return { b, id, h, err: d?.error, again: Boolean(d?.at), loading: !h && (!d || d.loading), ds: (d?.drivers || []).map((x) => [x.num, x.tla, x.color, (d.laps?.[x.num] || []).some((l) => l.secs)]) };
     });
     const full = sel.picks.length >= MAX;
     patch($('cvDrivers'), JSON.stringify([model, sel.picks.map((p) => [p.b, p.num]), full]), () => model.map((g) => {
       const head = groups.length > 1 ? `<span class="cv-g">${esc(ctx.sesLabel(info(g.id) || { name: '', circuit: '' }))} ${esc(info(g.id)?.year || '')}</span>` : '';
       if (g.h) return `<div class="cv-row">${head}${ctx.oneCover(g.h)}</div>`;
       if (g.loading) return `<div class="cv-row">${head}<span class="muted">Loading the laps…</span></div>`;
-      if (g.err) return `<div class="cv-row">${head}<span class="muted">Couldn't load this session: ${esc(g.err)}</span></div>`;
+      if (g.err) return `<div class="cv-row">${head}<span class="muted">Couldn't load this session: ${esc(g.err)}</span>${g.again ? againBtn : ''}</div>`;
       if (!g.ds.some((x) => x[3])) return `<div class="cv-row">${head}<span class="muted">No lap times yet. They come in as the laps are completed.</span></div>`;
       return `<div class="cv-row">${head}<div class="cv-chips" role="group" aria-label="Drivers">${g.ds.filter((x) => x[3]).map(([n, tla, color]) => {
         const times = sel.picks.filter((p) => p.b === g.b && p.num === n).length, on = times > 0;
@@ -313,7 +317,7 @@ export function createCompare(ctx, root) {
             <td class="cmp-a">${i ? `<button type="button" class="btn sm" data-cv-ref="${i}" aria-label="Compare with ${who} instead"><span class="wide-t">Set as reference</span><span class="narrow-t">Ref</span></button>` : ''}<button type="button" class="x-btn" data-cv-x="${i}" aria-label="Remove ${who}">✕</button></td>
           </tr>`;
         }).join('')}</tbody></table></div>
-        <p class="hint cv-foot">Times are F1's own. Differences are against the first lap here, by ${esc(rs[0].driver?.tla || rs[0].num)}: + is slower. Purple is the quickest of the laps here. Tyre: the laps on the set at the end of that lap${rs.some((r) => r.lapData?.fresh === false) ? ' (u: a used set)' : ''}.</p>`;
+        <p class="hint cv-foot">${kind('measured')} Times are F1's own. ${kind('derived')} Differences are against the first lap here, by ${esc(rs[0].driver?.tla || rs[0].num)}: + is slower. Purple is the quickest of the laps here. Tyre: the laps on the set at the end of that lap${rs.some((r) => r.lapData?.fresh === false) ? ' (u: a used set)' : ''}.</p>`;
     });
   }
 
@@ -353,7 +357,7 @@ export function createCompare(ctx, root) {
       chart = null;
       patch($('cvZoom'), 'none', '');
       patch($('cvRead'), 'none', '');
-      patch(box, `none|${why}`, `<div class="empty">${why.startsWith('<') ? why : esc(why)}</div>`);
+      patch(box, `none|${why}`, `<div class="empty">${why.startsWith('<') ? why : esc(why)}${tele?.error ? `<br><br>${againBtn}` : ''}</div>`);
       return;
     }
     if (!width) return;
@@ -370,7 +374,7 @@ export function createCompare(ctx, root) {
       chart.T = T; chart.d = d;
       patch(box, key, chart.svg);
       patch($('cvRead'), `${tele.key}|${T.length}|${T.map((t) => t.dash).join()}`, () => `<div class="rd-at" data-rd="at"></div><table class="rd"><thead><tr><th></th>${T.length > 1 ? '<th>Diff</th>' : ''}<th>${esc(ctx.speedUnit())}</th><th>Thr</th><th>Brk</th><th>Gear</th></tr></thead><tbody>${T.map((t, i) => `<tr><th scope="row">${swatch(t.color, t.dash, 18)}${esc(t.label)}</th>${T.length > 1 ? `<td data-rd="d${i}"></td>` : ''}<td data-rd="v${i}"></td><td data-rd="t${i}"></td><td data-rd="b${i}"></td><td data-rd="g${i}"></td></tr>`).join('')}</tbody></table>
-        <p class="hint">${d.lengthM ? `Distance is an estimate: ${esc(d.lengthSource || 'speed added up over the lap')} (${(d.lengthM / 1000).toFixed(2)} km). ` : ''}F1 sends car data about four times a second, so short events are rounded off. Brake is on or off, not pressure. The difference is worked out from these samples and ends at the official one.</p>`);
+        <p class="hint">${kind('measured')} F1 sends car data about four times a second, so short events are rounded off. Brake is on or off, not pressure. ${kind('derived')} The difference is worked out from these samples and ends at the official one.${d.lengthM ? ` ${kind('estimate')} Distance: ${esc(d.lengthSource || 'speed added up over the lap')} (${(d.lengthM / 1000).toFixed(2)} km).` : ''}</p>`);
       cross(cur);
     }
   }
@@ -467,7 +471,7 @@ export function createCompare(ctx, root) {
       const series = rows.map((r) => ({ label: nameOf(r), color: r.color, dash: r.dash, rings: r.rings, points: r.d.laps[r.num].map((l) => [l.lap, l.secs]) }));
       const { svg, scale } = lapChart(series, { id: 'cmpLaps', width, height: width < 520 ? 220 : 280, maxLap, yMin: lo - 0.2, yMax: hi, yFmt: ctx.lapTick, label: 'Lap time by lap' });
       ctx.chartReg.cmpLaps = { scale, tip: (lap) => `<b>Lap ${lap}</b>${rows.map((r) => { const l = r.d.laps[r.num].find((x) => x.lap === lap); return `<div class="tip-row wide">${swatch(r.color, r.dash, 18)}${esc(nameOf(r))}<span>${l?.time ? `${esc(l.time)}${l.pit ? ` · ${l.pit} lap` : l.neutralised ? ' · neutralised' : l.deleted ? ' · deleted' : ''}` : 'no time'}</span></div>`; }).join('')}` };
-      patch(box, key, `<div class="legend">${rows.map((r) => `<span class="lg">${swatch(r.color, r.dash)}${esc(nameOf(r))}</span>`).join('')}</div><div class="trace-wrap">${svg}</div><p class="hint chart-note">Ringed: the laps compared above. Open markers on the edge are laps off the scale (stops, safety car, cool-down laps).</p>`);
+      patch(box, key, `<div class="legend">${rows.map((r) => `<span class="lg">${swatch(r.color, r.dash)}${esc(nameOf(r))}</span>`).join('')}</div><div class="trace-wrap">${svg}</div><p class="hint chart-note">${kind('measured')} Ringed: the laps compared above. Open markers on the edge are laps off the scale (stops, safety car, cool-down laps).</p>`);
       const strat = rows.map((r) => {
         const ranges = [];
         for (const l of r.d.laps[r.num]) {
@@ -483,7 +487,7 @@ export function createCompare(ctx, root) {
       const most = Math.max(...strat.map((s) => s.ranges.length));
       patch($('cvStints'), key, `${strategyChart(strat.map(({ r, ranges }) => ({ num: r.num, pos: '', tla: nameOf(r), color: r.color, out: false, fav: false, ranges })), { totalLaps: maxLap, currentLap: 0 })}
         <div class="table-wrap"><table class="tbl cmp-st"><thead><tr><th>${raceLike ? 'Typical lap' : 'Best lap'}</th>${Array.from({ length: most }, (_, i) => `<th class="num-c">Stint ${i + 1}</th>`).join('')}</tr></thead><tbody>${strat.map(({ r, ranges, med }) => `<tr><td><span class="drv">${swatch(r.color, r.dash, 18)}<span class="tla">${esc(nameOf(r))}</span></span></td>${Array.from({ length: most }, (_, i) => `<td class="num-c">${ranges[i] ? `${med[i] ? ctx.fmtLap(med[i]) : '<span class="muted">–</span>'} ${ctx.tyreChip(ranges[i].compound)}` : ''}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
-        <p class="hint chart-note">${raceLike ? 'Typical lap: the median of the stint, without laps in or out of the pits and laps behind a safety car. Derived from F1\'s lap times.' : 'The best lap on each set of tyres.'}</p>`);
+        <p class="hint chart-note">${raceLike ? `${kind('derived')} Typical lap: the median of the stint, without laps in or out of the pits and laps behind a safety car.` : `${kind('measured')} The best lap on each set of tyres.`}</p>`);
     }
   }
 
@@ -523,7 +527,10 @@ export function createCompare(ctx, root) {
     shown = items;
     items.forEach((r, i) => { r.dash = dashes[i]; });
     const a = info(sel.s);
-    $('cvSub').textContent = !sel.s ? (!ctx.sessions ? 'Loading…' : ctx.sessions.length ? 'Pick a session' : 'No saved session yet') : `${a?.circuit || ''}${a?.year ? ` ${a.year}` : ''}${isLocal(sel.s) ? (ctx.replay ? ' · up to the replay' : ' · as it runs') : ''}`;
+    const said = !sel.s ? (!ctx.sessions ? 'Loading…' : ctx.sessions.length ? 'Pick a session' : 'No saved session yet') : `${a?.circuit || ''}${a?.year ? ` ${a.year}` : ''}${isLocal(sel.s) ? (ctx.replay ? ' · up to the replay' : ' · as it runs') : ''}`;
+    // What's on screen, or a session from the archive.
+    const from = [...new Set([sel.s, sel.b].filter(Boolean).map((x) => (isLocal(x) ? ctx.source() : 'historical')))];
+    patch($('cvSub'), `${said}|${from}`, `${from.map(source).join(' ')} ${esc(said)}`);
     renderTable(items);
     askTele(items);
     renderLap(items);
@@ -546,7 +553,11 @@ export function createCompare(ctx, root) {
   root.addEventListener('click', (e) => {
     const b = e.target.closest('button');
     if (!b) return;
-    if (b.dataset.cvDrv) {
+    if (b.dataset.cvAgain !== undefined) {
+      for (const [k, d] of data) if (d.error) data.delete(k);
+      if (tele?.error) tele = null;
+      ctx.touch();
+    } else if (b.dataset.cvDrv) {
       const [, sec, num] = /^(b\.)?(.+)$/.exec(b.dataset.cvDrv), mine = (p) => p.b === Boolean(sec) && p.num === num;
       if (sel.picks.some(mine)) sel.picks = sel.picks.filter((p) => !mine(p)); else if (sel.picks.length < MAX) sel.picks.push({ b: Boolean(sec), num, lap: 'best' });
       changed();

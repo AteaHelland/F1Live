@@ -1,6 +1,7 @@
 // Profiles: named arrangements of the live screen, kept on the server for every device. Which one is
 // in use is this device's own choice, and none is where everyone starts. This module keeps the list,
 // the one in use (and its unsaved arrangement) and the menu; app.js places the cards.
+import { ask as request } from './ask.js';
 import { builtinProfile, builtinProfiles, cleanName, exportProfile, importProfile, isBuiltin, MAX_FILE } from './profiles.js';
 
 const DENSITY = [['normal', 'Normal'], ['compact', 'Tight'], ['large', 'Large']];
@@ -13,11 +14,16 @@ export function createProfiles(ctx, { menu, btn, dialog, onChange, arrange, view
   let activeId = store.get('profile', '');
   let active = activeId ? store.get('profileCopy', null) : null; // as last seen, for a start without waiting
   if (active?.id !== activeId) active = builtinProfile(activeId);
+  // A change the server didn't take: kept on this device until it does, or until it's thrown away.
+  // { profile, from }: from is the server's version it was made on.
+  let unsaved = store.get('profileUnsaved', null);
+  const keep = (u) => { unsaved = u; store.set('profileUnsaved', u); };
+  if (unsaved?.profile?.id === activeId && active) active = unsaved.profile;
   let draft = null, began = ''; // { wide, narrow } while arranging, and what it began from
 
   // ---------- the server's copy ----------
   async function api(method, path = '', body) {
-    const res = await fetch(`api/profiles${path}`, { method, cache: 'no-store', headers: { 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    const res = await request(`api/profiles${path}`, { method, cache: 'no-store', headers: { 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
     const d = await res.json().catch(() => ({}));
     if (!res.ok) throw Object.assign(new Error(d.error || `HTTP ${res.status}`), { status: res.status, data: d });
     return d;
@@ -30,6 +36,7 @@ export function createProfiles(ctx, { menu, btn, dialog, onChange, arrange, view
         const p = list.find((x) => x.id === activeId);
         if (!p && draft) { list = [...list, active]; } // told on Done
         else if (!p) use('', `The profile that was in use is gone: it was deleted on another device.`);
+        else if (unsaved?.profile.id === activeId) ; // the change made here stays on screen
         else if (JSON.stringify(p) !== JSON.stringify(active)) { active = p; store.set('profileCopy', p); if (!draft) onChange(); }
       }
     } catch (e) { err = e.message; }
@@ -38,7 +45,7 @@ export function createProfiles(ctx, { menu, btn, dialog, onChange, arrange, view
   function use(id, note = '') {
     msg = note;
     activeId = id;
-    active = id ? clone(list.find((p) => p.id === id) || builtinProfile(id)) : null;
+    active = id ? clone((unsaved?.profile.id === id && unsaved.profile) || list.find((p) => p.id === id) || builtinProfile(id)) : null;
     if (id && !active) { activeId = ''; }
     draft = null;
     store.set('profile', activeId);
@@ -54,6 +61,7 @@ export function createProfiles(ctx, { menu, btn, dialog, onChange, arrange, view
       list = list.map((x) => (x.id === d.profile.id ? d.profile : x));
       if (activeId === d.profile.id) { active = d.profile; store.set('profileCopy', active); }
       msg = '';
+      if (unsaved?.profile.id === d.profile.id) keep(null);
       onChange(); render();
       return true;
     } catch (e) {
@@ -68,7 +76,8 @@ export function createProfiles(ctx, { menu, btn, dialog, onChange, arrange, view
           return conflict(p, theirs);
         }
       }
-      fail('Couldn\'t save the profile', e);
+      keep({ profile: p, from: unsaved?.profile.id === p.id ? unsaved.from : JSON.stringify(list.find((x) => x.id === p.id)) });
+      fail('Couldn\'t save the profile', new Error(`${e.message}${/[.!?]$/.test(e.message) ? '' : '.'} The change is kept on this device; save it again from the profile menu.`));
       return false;
     }
   }
@@ -112,12 +121,23 @@ export function createProfiles(ctx, { menu, btn, dialog, onChange, arrange, view
       buttons: [...(theirs ? [['theirs', 'Use that version'], ['mine', 'Keep mine', 'primary']] : []), ['copy', 'Save mine as a copy', theirs ? '' : 'primary']] });
     if (r?.value === 'mine') return put(mine, true);
     if (r?.value === 'copy') { const p = await create({ name: freeName(`${mine.name} copy`), base: mine.base, layout: mine.layout, options: mine.options }); if (p) use(p.id); return Boolean(p); }
+    if (unsaved?.profile.id === mine.id) keep(null);
     use(theirs ? mine.id : '');
     return false;
   }
 
   // ---------- what the menu does ----------
   const acts = {
+    async save() {
+      const u = unsaved;
+      if (!u) return;
+      try {
+        const d = await api('GET'), theirs = d.profiles.find((x) => x.id === u.profile.id);
+        list = d.profiles; rev = d.rev;
+        if (JSON.stringify(theirs) === u.from) await put(u.profile); else if (await conflict(u.profile, theirs)) keep(null);
+      } catch (e) { fail('Couldn\'t save the profile', e); }
+    },
+    drop() { const id = unsaved?.profile.id; keep(null); if (id && id === activeId) use(list.some((p) => p.id === id) ? id : ''); else render(); },
     async rename() { const r = await ask({ title: 'Rename profile', input: active.name, buttons: [['ok', 'Rename', 'primary']] }); if (r?.name && r.name !== active.name) put({ ...active, name: r.name }); },
     async duplicate() { const r = await ask({ title: 'Duplicate profile', input: freeName(`${active.name} copy`), buttons: [['ok', 'Duplicate', 'primary']] }); if (!r) return; const p = await create({ name: r.name, base: active.base, layout: active.layout, options: active.options }); if (p) use(p.id); },
     async create() {
@@ -162,6 +182,7 @@ export function createProfiles(ctx, { menu, btn, dialog, onChange, arrange, view
       try { await ok(); } catch (e) { if (e.status !== 409) throw e; const d = await api('GET'); rev = d.rev; await ok(); }
       const d = await api('GET');
       list = d.profiles; rev = d.rev;
+      if (unsaved?.profile.id === id) keep(null);
       use(gone ? '' : id);
     } catch (e) { fail(gone ? 'Couldn\'t delete the profile' : 'Couldn\'t reset the profile', e); }
   }
@@ -200,6 +221,7 @@ export function createProfiles(ctx, { menu, btn, dialog, onChange, arrange, view
         ${list.map((p) => item(`use:${p.id}`, p.name, p.builtin && p.changed ? 'changed' : '', p.id === activeId)).join('')}
       </div>
       ${err && !loaded ? `<p class="pm-msg">Couldn't reach the saved profiles (${esc(err)}). The built-in ones work, but changes can't be saved.</p>` : ''}
+      ${unsaved ? `<div class="pm-un"><span>A change to <b>${esc(unsaved.profile.name)}</b> isn't saved yet: it's only on this device.</span>${act('save', 'Save again')}${act('drop', 'Undo it')}</div>` : ''}
       ${active ? `<div class="pm-sep">${esc(active.name)}</div>${chips('density', 'Text and rows', DENSITY)}${chips('header', 'Header', HEADER)}${chips('insights', 'Insights', INSIGHTS)}
         <div class="pm-a">${act('arrange', 'Arrange cards')}${act('rename', 'Rename')}${act('duplicate', 'Duplicate')}${act('export', 'Export')}${isBuiltin(active.id) ? act('reset', 'Reset') : act('delete', 'Delete')}</div>`
         : `<div class="pm-a">${act('arrange', 'Arrange cards')}</div>`}

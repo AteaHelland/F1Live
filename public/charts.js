@@ -15,22 +15,25 @@ export function niceMax(v, steps = 4) {
 export const COMPOUND_LETTER = { SOFT: 'S', MEDIUM: 'M', HARD: 'H', INTERMEDIATE: 'I', WET: 'W' };
 
 // rows: [{ num, pos, tla, color, out, fav, ranges: [{ compound, fresh, from, to }] }]
-export function strategyChart(rows, { totalLaps, currentLap }) {
+// `over`: a race that has been run. `percent`: the axis in percent of it. `bands`: [{ from, to, label }] in laps.
+export function strategyChart(rows, { totalLaps, currentLap, over = false, percent = false, bands = [], legend: withLegend = true }) {
   const maxLap = Math.max(totalLaps || 0, currentLap || 0, ...rows.flatMap((r) => r.ranges.map((x) => x.to)), 1);
   const pct = (lap) => `${((lap / maxLap) * 100).toFixed(3)}%`;
   const step = maxLap > 50 ? 10 : 5;
   const ticks = [];
   for (let l = 0; l <= maxLap; l += step) ticks.push(l);
-  const axis = `<div class="st-axis"><span class="st-lbl"></span><div class="st-track">${ticks.map((l) => `<span class="st-tick" style="left:${pct(l)}">${l}</span>`).join('')}</div></div>`;
+  if (percent) ticks.splice(0, ticks.length, ...[0, 25, 50, 75, 100].map((p) => (p / 100) * maxLap));
+  const shade = bands.map((b) => `<i class="st-band" style="left:${pct(b.from)};width:${pct(b.to - b.from)}" title="${esc(b.label)}"></i>`).join('');
+  const axis = `<div class="st-axis"><span class="st-lbl"></span><div class="st-track">${ticks.map((l) => `<span class="st-tick" style="left:${pct(l)}">${percent ? `${Math.round((l / maxLap) * 100)}%` : l}</span>`).join('')}</div></div>`;
   const now = currentLap ? `<span class="st-now" style="left:${pct(currentLap)}"></span>` : '';
   const body = rows.map((r) => {
     const last = r.ranges.length - 1;
     return `<div class="st-row${r.out ? ' out' : ''}${r.fav ? ' fav' : ''}">
       <span class="st-lbl"><span class="st-pos">${esc(r.pos || '')}</span><span class="bar" style="background:${esc(r.color)}"></span><b>${esc(r.tla)}</b></span>
-      <div class="st-track">${now}${r.ranges.map((x, i) => {
+      <div class="st-track">${shade}${now}${r.ranges.map((x, i) => {
         const laps = x.to - x.from;
         const letter = COMPOUND_LETTER[x.compound] || '?';
-        const live = i === last && !r.out;
+        const live = i === last && !r.out && !over;
         const tip = `${r.tla} · stint ${i + 1}: ${x.compound.toLowerCase()}${x.fresh ? '' : ' (used set)'} · laps ${x.from + 1}–${x.to}${live ? ' so far' : ''} (${laps} lap${laps === 1 ? '' : 's'})${x.stop ? ` · then a ${x.stop} stop` : ''}`;
         return `<span class="st-stint c-${esc(x.compound)}${x.fresh ? '' : ' used'}${live ? ' live' : ''}" style="left:${pct(x.from)};width:calc(${pct(laps)} - 2px)" data-tip="${esc(tip)}"><span>${laps >= Math.max(4, maxLap / 9) ? `${letter} ${laps}` : laps >= Math.max(2, maxLap / 16) ? letter : ''}</span></span>`;
       }).join('')}</div>
@@ -38,7 +41,7 @@ export function strategyChart(rows, { totalLaps, currentLap }) {
   }).join('');
   const legend = `<div class="legend">${['SOFT', 'MEDIUM', 'HARD', 'INTERMEDIATE', 'WET'].map((c) =>
     `<span class="lg"><span class="lg-sw c-${c}"></span>${c[0]}${c.slice(1).toLowerCase()}</span>`).join('')}<span class="lg"><span class="lg-sw used-sw"></span>Faded: used set</span></div>`;
-  return `${legend}<div class="strategy">${axis}${body}</div>`;
+  return `${withLegend ? legend : ''}<div class="strategy">${axis}${body}</div>`;
 }
 
 // ---------- race trace (SVG sized to the container width) ----------
@@ -303,6 +306,12 @@ export function smoothPath(pts) {
 
 // ---------- shared by the Compare, Strategy and History views ----------
 // Put `html` in a node only when `key` says it changed, and never under an open drop-down.
+// What a number is and where it's from: one set of labels for every view.
+const KINDS = { measured: 'F1 sent it', derived: 'Worked out from what F1 sent', estimate: 'What a model makes of it, with assumptions' };
+const SOURCES = { live: 'From the session that is on', replay: 'From a recording, up to the point being played', recorded: 'From a session that is over, as saved here', historical: 'From earlier sessions: saved here, or results from Jolpica', demo: 'Made up, to show how it looks' };
+export const kind = (k) => `<span class="kind k-${k}" title="${KINDS[k]}">${k}</span>`;
+export const source = (s) => `<span class="src s-${s}" title="${SOURCES[s]}">${s}</span>`;
+
 export function patch(node, key, html) {
   if (!node || node.drawnKey === key) return false;
   const at = document.activeElement;

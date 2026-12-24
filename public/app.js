@@ -4,6 +4,7 @@ import { titleFight, RACE_PTS, SPRINT_PTS } from './title.js';
 import { cleanStints as stintPace, parseLap } from './stints.js';
 import { pitLossFor } from './strategy.js';
 import { penaltiesOf } from './racecontrol.js';
+import { ask } from './ask.js';
 import { createNav } from './nav.js';
 import { createCompare } from './compare-view.js';
 import { createStrategy } from './strategy-view.js';
@@ -12,7 +13,7 @@ import { createProfiles } from './profiles-view.js';
 import { createAlerts } from './alerts-view.js';
 import { createHistory } from './history-view.js';
 import { builtinProfile } from './profiles.js';
-import { strategyChart, raceTrace, positionChart, sparkline, teleTrace, lapChart, COMPOUND_LETTER } from './charts.js';
+import { strategyChart, raceTrace, positionChart, sparkline, teleTrace, lapChart, COMPOUND_LETTER, kind as kindTag, source as sourceTag } from './charts.js';
 
 const $ = (id) => document.getElementById(id);
 const store = {
@@ -215,11 +216,11 @@ function mergeSeen(map) {
 }
 function pushSeen(ids) {
   if (!ids.length || status?.demo) return;
-  fetch('api/seen', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) })
+  ask('api/seen', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) })
     .then((r) => (r.ok ? r.json() : null)).then((m) => m && mergeSeen(m)).catch(() => {});
 }
 // On load: take the server's list, and hand over what only this browser knows.
-fetch('api/seen', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((m) => {
+ask('api/seen', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((m) => {
   if (!m) return;
   pushSeen(Object.keys(seen).filter((id) => !m[id]));
   mergeSeen(m);
@@ -483,10 +484,13 @@ function resetView() {
   delCache = { key: '', laps: [], flagged: new Map() };
   dirty = true;
 }
-async function openArchive(id) {
+// `end`: straight to the end of a recording, for looking back. Only when that gives nothing away.
+let fetching = 0; // saved sessions being fetched
+async function openArchive(id, end = false) {
   let d;
+  fetching++; dirty = true;
   try {
-    const res = await fetch(`api/session?id=${encodeURIComponent(id)}`);
+    const res = await ask(`api/session?id=${encodeURIComponent(id)}`);
     d = await res.json();
     if (!res.ok) throw new Error(d.error || res.statusText);
   } catch (e) {
@@ -494,7 +498,7 @@ async function openArchive(id) {
     nav.sync();
     if (!viewing && !es) connect();
     return;
-  }
+  } finally { fetching--; dirty = true; }
   if (es) { es.close(); es = null; }
   viewing = { id: d.id, ...d.info };
   replay = null;
@@ -503,31 +507,36 @@ async function openArchive(id) {
   hist = d.history?.entries || [];
   resetView();
   // Picked while looking at Compare or History: over to the live screen, which shows it.
-  if (page === 'compare' || page === 'history') nav.go('live'); else nav.sync();
+  if (page === 'compare' || page === 'history') nav.go('live'); else nav.sync(end ? '' : undefined);
+  if (end && d.info.recorded && spoilerFree && !status?.demo) {
+    if (!sessionList || !listFresh) await loadSessionList();
+    if (viewing?.id !== d.id) return;
+    end = !secretSession(d.id);
+  }
   if (d.info.recorded) {
     // The bar shows straight away; the page waits at the start until play is pressed.
-    replay = { id: d.id, start: null, end: null, pos: null, until: null, playing: false, speed: store.get('rpSpeed', 1), wall: 0, loading: false, gen: 0, atEnd: true, error: null, endState: d.state || {}, marks: [], maxPos: 0 };
+    replay = { id: d.id, start: null, end: null, pos: null, until: null, playing: false, speed: store.get('rpSpeed', 1), wall: 0, loading: false, gen: 0, atEnd: true, error: null, endState: d.state || {}, marks: [], maxPos: 0, toEnd: end };
     dirty = true;
-    replayInit();
+    replayInit(end);
   }
 }
 
 // Fetch with the reason spelled out when it fails, so the bar can say what went wrong.
 async function getJson(url) {
   let res;
-  try { res = await fetch(url, { cache: 'no-store', credentials: 'same-origin' }); }
+  try { res = await ask(url, { cache: 'no-store', credentials: 'same-origin' }); }
   catch (e) { throw new Error(`no answer from the dashboard (${e.message})`); }
   const text = await res.text();
   if (res.redirected && !res.url.startsWith(location.origin)) throw new Error('the sign-in (authentik) redirected the request; reload the page');
   let data;
   try { data = JSON.parse(text); }
   catch { throw new Error(`HTTP ${res.status}, not JSON: ${text.slice(0, 80).replace(/\s+/g, ' ')}`); }
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status });
   return data;
 }
 
 // How long the recording is.
-async function replayInit() {
+async function replayInit(end = false) {
   const rp = replay;
   if (!rp) return;
   rp.error = null;
@@ -538,7 +547,7 @@ async function replayInit() {
     if (replay !== rp) return;
     if (!r.start) throw new Error('the recording is empty');
     Object.assign(rp, { start: r.start, end: r.end, pos: r.start, until: r.start, loading: false, marks: r.marks || [], passes: r.passes || [], marksEnd: r.end, marksAt: Date.now() });
-    await replaySeek(r.start); // load the start, paused
+    await replaySeek(end ? r.end : r.start); // load the start, paused
   } catch (e) {
     if (replay !== rp) return;
     rp.loading = false;
@@ -581,7 +590,7 @@ async function replayMore() {
     queue.push(...(d.items || []));
     rp.until = d.until;
     rp.end = d.end; // a session still being recorded grows
-  } catch {}
+  } catch { rp.againAt = Date.now() + 5000; } // the clock would ask again at once
   if (replay === rp && gen === rp.gen) rp.loading = false;
 }
 // Is this session still being recorded? Then the recording's end is close to now, and moving.
@@ -608,7 +617,7 @@ function replayTick() {
   }
   rp.wall = now;
   if (rp.pos > rp.maxPos) rp.maxPos = rp.pos;
-  const low = !rp.loading && !rp.atEnd && rp.until - rp.pos < 45000 * rp.speed;
+  const low = !rp.loading && !(Date.now() < rp.againAt) && !rp.atEnd && rp.until - rp.pos < 45000 * rp.speed;
   if (low && rp.until < rp.end) replayMore();
   else if (low && replayGrowing(rp) && now - (rp.askedAt || 0) > 10000) { rp.askedAt = now; replayMore(); }
   if (rp.end > rp.marksEnd && Date.now() - rp.marksAt > 30000) replayMarksMore(rp);
@@ -870,7 +879,9 @@ document.addEventListener('click', (e) => { if (e.target.closest('[data-open-imp
 
 async function loadSchedule() {
   try {
-    schedule = await (await fetch('api/schedule')).json();
+    const res = await ask('api/schedule');
+    if (!res.ok) return;
+    schedule = await res.json();
     dirty = true;
   } catch {}
 }
@@ -1466,7 +1477,7 @@ function renderTower() {
     const t = parseLap(shownBest(l, q));
     if (t && (fastest == null || t < fastest)) fastest = t;
   }
-  $('ghostHead').title = pw ? `Where each driver would rejoin if they pitted now (pit loss ${pw.loss.toFixed(1)} s, ${pw.source}${pw.factor < 1 ? ', reduced under safety car' : ''})` : '';
+  $('ghostHead').title = pw ? `Estimate: where each driver would rejoin if they pitted now (pit loss ${pw.loss.toFixed(1)} s, ${pw.source}${pw.factor < 1 ? ', reduced under safety car' : ''})` : '';
 
   // Qualifying: drivers knocked out in earlier parts fold into one line at the bottom.
   const ko = q && q.part > 1 ? rows.filter(([, l]) => l.KnockedOut) : [];
@@ -1599,7 +1610,7 @@ async function loadCircuit(key, year) {
   circuit = null;
   geom = null;
   try {
-    const res = await fetch(`api/circuit?key=${encodeURIComponent(key)}&year=${encodeURIComponent(year)}`);
+    const res = await ask(`api/circuit?key=${encodeURIComponent(key)}&year=${encodeURIComponent(year)}`);
     if (res.ok) circuit = await res.json();
   } catch {}
   if (!circuit) circuitRetryAt = Date.now() + 60000;
@@ -2142,7 +2153,7 @@ function renderStrategy() {
   const lc = state.LapCount || {};
   const key = `st|${JSON.stringify(rows)}|${lc.CurrentLap}|${lc.TotalLaps}`;
   if (!rows.length) return setBody(key, '', `<div class="empty">Tyre stints appear once a session is running.</div>`);
-  setBody(key, '', strategyChart(rows, { totalLaps: Number(lc.TotalLaps) || 0, currentLap: Number(lc.CurrentLap) || 0 }));
+  setBody(key, '', `${strategyChart(rows, { totalLaps: Number(lc.TotalLaps) || 0, currentLap: Number(lc.CurrentLap) || 0 })}<p class="hint chart-note">${kindTag('measured')} The tyres and laps F1 sent.</p>`);
 }
 
 function traceBands(h) {
@@ -2207,7 +2218,7 @@ function renderTrace() {
     },
   };
   const legend = `<div class="legend">${series.map((s) => `<button type="button" class="lg lg-btn${traceFocus === s.num ? ' on' : ''}" data-trace-focus="${esc(s.num)}"><span class="lg-line${s.dashed ? ' dashed' : ''}" style="border-color:${esc(s.color)}"></span>${esc(s.tla)}</button>`).join('')}</div>`;
-  setBody(key, tools, `${legend}<div class="trace-wrap">${svg}</div><p class="hint chart-note">Gap to the leader at the end of each lap. Lapped cars drop off the chart. Shaded: safety car, VSC or red flag.</p>`);
+  setBody(key, tools, `${legend}<div class="trace-wrap">${svg}</div><p class="hint chart-note">${kindTag('measured')} Gap to the leader at the end of each lap. Lapped cars drop off the chart. Shaded: safety car, VSC or red flag.</p>`);
 }
 
 // Lap chart: positions lap by lap, from the grid (lap 0) on.
@@ -2250,7 +2261,7 @@ function renderPositions() {
     },
   };
   const legend = `<div class="legend">${series.map((s) => `<button type="button" class="lg lg-btn${traceFocus === s.num ? ' on' : ''}" data-trace-focus="${esc(s.num)}"><span class="lg-line${s.dashed ? ' dashed' : ''}" style="border-color:${esc(s.color)}"></span>${esc(s.tla)}</button>`).join('')}</div>`;
-  setBody(key, tools, `${legend}<div class="trace-wrap">${svg}</div><p class="hint chart-note">Position at the end of each lap, starting from the grid. A dot marks where a driver retired. Shaded: safety car, VSC or red flag. Tap a driver to highlight.</p>`);
+  setBody(key, tools, `${legend}<div class="trace-wrap">${svg}</div><p class="hint chart-note">${kindTag('measured')} Position at the end of each lap, starting from the grid. A dot marks where a driver retired. Shaded: safety car, VSC or red flag. Tap a driver to highlight.</p>`);
 }
 
 function chartHover(ev) {
@@ -2409,7 +2420,7 @@ function renderMates(tools, colorFor) {
       <td class="num-c hide-sm muted">${p.gap == null ? '' : `${esc(p.gap >= 0 ? p.a.code : p.b.code)} ${Math.abs(p.gap).toFixed(3)} s`}</td>
       <td class="num-c hide-sm muted">${p.rounds}</td>
     </tr>`).join('')}</tbody></table></div>
-    <p class="hint chart-note">After ${mates.rounds} rounds of ${mates.season}${mates.missing ? ` (${mates.missing} couldn't be fetched just now and ${mates.missing === 1 ? 'is' : 'are'} left out)` : ''}. Qualifying: who qualified ahead. Race: who finished ahead, counting only races both were classified in. Quali gap: the typical (median) gap, measured in the last part both drivers took part in, and who it favours.</p>`;
+    <p class="hint chart-note">${sourceTag('historical')} ${kindTag('derived')} After ${mates.rounds} rounds of ${mates.season}${mates.missing ? ` (${mates.missing} couldn't be fetched just now and ${mates.missing === 1 ? 'is' : 'are'} left out)` : ''}. Qualifying: who qualified ahead. Race: who finished ahead, counting only races both were classified in. Quali gap: the typical (median) gap, measured in the last part both drivers took part in, and who it favours.</p>`;
   setBody(key, tools, html);
 }
 
@@ -2419,7 +2430,7 @@ async function loadStandings() {
   if (standingsLoading || Date.now() - standingsAt < (standingsErr ? 60000 : 10 * 60000)) return;
   standingsLoading = true;
   try {
-    const res = await fetch('api/standings');
+    const res = await ask('api/standings');
     const j = await res.json();
     if (!res.ok) throw new Error(j.error);
     standings = j; standingsErr = null;
@@ -2482,13 +2493,13 @@ function renderStandings() {
         <td class="num-c hide-sm muted">${r.wins || ''}</td>
       </tr>`;
     }).join('')}</tbody></table></div>
-    <p class="hint chart-note">${standings.demo ? 'Demo standings. ' : ''}After round ${standings.round} of ${standings.season}.${proj ? ` Live column: points for the current running order (${esc(proj.label)}); positions move to match.` : ''}</p>`;
+    <p class="hint chart-note">${sourceTag(standings.demo ? 'demo' : 'historical')} After round ${standings.round} of ${standings.season}.${proj ? ` ${kindTag('derived')} Live column: points for the current running order (${esc(proj.label)}), as if it ended now; positions move to match.` : ''}</p>`;
   setBody(key, tools, html);
 }
 
 async function loadSeason(year) {
   try {
-    const res = await fetch(`api/season?year=${year}`);
+    const res = await ask(`api/season?year=${year}`);
     const j = await res.json();
     if (!res.ok) throw new Error(j.error);
     return j;
@@ -2523,7 +2534,7 @@ async function loadResults(sel) {
   if (had?.rows?.length) had.at = Date.now(); // keep showing these meanwhile
   else resCache.set(k, { loading: true });
   try {
-    const res = await fetch(`api/results?year=${sel.year}&round=${sel.round}&kind=${sel.kind}`);
+    const res = await ask(`api/results?year=${sel.year}&round=${sel.round}&kind=${sel.kind}`);
     const j = await res.json();
     if (!res.ok) throw new Error(j.error);
     resCache.set(k, { ...j, at: Date.now() });
@@ -2572,7 +2583,7 @@ function renderResults() {
           : `<td class="num-c hide-sm muted">${r.grid === 0 ? 'PL' : esc(r.grid ?? '')}</td><td class="num-c">${esc(timeCell)}</td><td class="num-c b">${r.points ? +r.points : ''}</td>`}
       </tr>`;
     }).join('')}</tbody></table></div>
-    <p class="hint chart-note">${esc(data.name || '')} ${data.date ? `· ${fmtDay.format(new Date(data.date))}` : ''}${q ? '' : ' · FL = fastest lap · PL = pit lane start'}</p>`;
+    <p class="hint chart-note">${sourceTag('historical')} ${esc(data.name || '')} ${data.date ? `· ${fmtDay.format(new Date(data.date))}` : ''}${q ? '' : ' · FL = fastest lap · PL = pit lane start'}</p>`;
   setBody(key, tools, html);
 }
 
@@ -2655,7 +2666,7 @@ function renderPits() {
       ${boxes ? `<td class="num-c b${r.box === fastBox ? ' t-ob' : ''}">${stopCell(r.box)}</td>` : ''}
       <td class="num-c${boxes ? '' : ' b'}${r.dur === fastest ? ' t-ob' : ''}">${stopCell(r.dur)}</td>
     </tr>`).join('')}</tbody></table></div>
-    <p class="hint chart-note">${boxes ? 'Stopped: time standing still in the box, penalties included. ' : ''}Pit lane: time from pit entry to pit exit; the quickest is purple. Newest first.<span class="only-sm"> #: which stop. u: used set.</span></p>`;
+    <p class="hint chart-note">${kindTag('measured')} ${boxes ? 'Stopped: time standing still in the box, penalties included. ' : ''}Pit lane: time from pit entry to pit exit; the quickest is purple. Newest first.<span class="only-sm"> #: which stop. u: used set.</span></p>`;
   setBody(key, '', html);
 }
 
@@ -2690,7 +2701,7 @@ function renderOvertakes() {
       <td class="ot-line"><span>${r.list.map((e) => `<i style="left:${x(e.t)}%;background:${colorOf(r.n)}" title="${esc(tlaOf(e.o))}"></i>`).join('')}</span></td>
       <td class="num-c">${gainHtml(gainOf(r.n, r.l)) || '<span class="muted">out</span>'}</td>
     </tr>`).join('')}</tbody></table></div>
-    <p class="hint chart-note">${ot.length} overtake${ot.length === 1 ? '' : 's'} on track. Left out: the opening lap, pit stops, safety cars and red flags. F1's official totals count more than this. Places: won or lost since the start.</p>`;
+    <p class="hint chart-note">${kindTag('derived')} ${ot.length} overtake${ot.length === 1 ? '' : 's'} on track. Left out: the opening lap, pit stops, safety cars and red flags. F1's official totals count more than this. Places: won or lost since the start.</p>`;
   setBody(key, '', html);
 }
 
@@ -2750,7 +2761,7 @@ function renderBattles() {
       <span class="uc-badge${u.clear ? ' strong' : ''}">${u.clear ? 'Undercut on' : 'Possible'}</span>
       <span class="uc-text">${u.iv.toFixed(1)} s behind · tyres ${u.me.age} laps old against ${u.them.age} · pitting now rejoins P${u.pos} ${u.clear ? 'in clear air' : `in traffic, ${u.traffic.d.toFixed(1)} s behind ${esc(tlaOf(u.traffic.n))}`}</span>
     </div>`).join('')}</div>
-    <p class="hint chart-note">A guide, not a prediction: the car behind is within ${UNDERCUT.gap} s, both are on tyres old enough to stop, and it would rejoin ${UNDERCUT.clearAir} s or more clear of the next car ("Undercut on") or into traffic ("Possible").</p>` : '';
+    <p class="hint chart-note">${kindTag('estimate')} A guide, not a prediction: the car behind is within ${UNDERCUT.gap} s, both are on tyres old enough to stop, and it would rejoin ${UNDERCUT.clearAir} s or more clear of the next car ("Undercut on") or into traffic ("Possible").</p>` : '';
   if (!battles.length) return setBody(key, '', `<div class="empty">No cars within ${BATTLE_S.toFixed(0)} second of each other right now.</div>${underHtml}`);
   const trend = (r) => r == null ? '<span class="bt-trend">–</span>'
     : r < -0.05 ? `<span class="bt-trend closing">closing ${Math.abs(r).toFixed(2)} s/lap</span>`
@@ -2765,7 +2776,7 @@ function renderBattles() {
       <span class="bt-side right">${tyre(b.them)}${drv(b.ahead)}</span>
       <span class="bt-laps muted">${b.together > 1 ? `${b.together} laps` : ''}</span>
     </div>`).join('')}</div>
-    <p class="hint chart-note">Chaser on the left, car ahead on the right, with tyre and tyre age. The trend is how the gap changed per lap over the last few laps; "laps" is how long they've been within a second.</p>${underHtml}`;
+    <p class="hint chart-note">${kindTag('measured')} Chaser on the left, car ahead on the right, with tyre and tyre age. ${kindTag('derived')} The trend is how the gap changed per lap over the last few laps; "laps" is how long they've been within a second.</p>${underHtml}`;
   setBody(key, '', html);
 }
 
@@ -2801,7 +2812,7 @@ function renderPace() {
       <td class="num-c hide-sm">${fmtLap(r.best)}</td>
       <td class="num-c">${trend(r.slope)}</td>
     </tr>`).join('')}</tbody></table></div>
-    <p class="hint chart-note">Average of clean laps on each set (no lap 1, out or in laps, safety car laps, or laps 7% off the driver's usual pace). Purple: quickest average on that compound. s/lap: how much slower each lap got as the stint went on; fuel burning off makes laps quicker, so real tyre wear is a bit more than shown.</p>`;
+    <p class="hint chart-note">${kindTag('derived')} Average of clean laps on each set (no lap 1, out or in laps, safety car laps, or laps 7% off the driver's usual pace). Purple: quickest average on that compound. s/lap: how much slower each lap got as the stint went on; fuel burning off makes laps quicker, so real tyre wear is a bit more than shown.</p>`;
   setBody(key, tools, html);
 }
 
@@ -2826,7 +2837,7 @@ function renderSpeeds() {
       <td><span class="drv"><span class="bar" style="background:${colorOf(n)}"></span><span class="tla">${esc(tlaOf(n))}</span></span></td>
       ${TRAPS.map(([t]) => { const v = best[n][t]; return `<td class="num-c${v && v === top[t] ? ' t-ob b' : ''}${t === speedSort ? ' b' : ''}">${v || ''}</td>`; }).join('')}
     </tr>`).join('')}</tbody></table></div>
-    <p class="hint chart-note">Best speed this session in ${speedUnit()}. I1 and I2 are the intermediate timing points, Finish is the finish line and Trap is the speed trap. Fastest at each point in purple. Tap a column to sort.</p>`;
+    <p class="hint chart-note">${kindTag('measured')} Best speed this session in ${speedUnit()}. I1 and I2 are the intermediate timing points, Finish is the finish line and Trap is the speed trap. Fastest at each point in purple. Tap a column to sort.</p>`;
   setBody(key, '', html);
 }
 
@@ -2995,7 +3006,7 @@ function sectorCompare(a, b, secLaps, q, race) {
       <div class="sc-row sc-head"><span></span><span class="r">${esc(tlaOf(a))}</span><span class="sc-mid-h"><span>◂ ${esc(tlaOf(a))} faster</span><span>${esc(tlaOf(b))} faster ▸</span></span><span>${esc(tlaOf(b))}</span></div>
       ${body}
     </div>
-    <p class="hint chart-note">Bars show who was quicker in each sector and by how much. ${[lapNote(A, a), lapNote(B, b)].filter(Boolean).join(' · ')}</p>`;
+    <p class="hint chart-note">${kindTag('derived')} Bars show who was quicker in each sector and by how much. ${[lapNote(A, a), lapNote(B, b)].filter(Boolean).join(' · ')}</p>`;
 }
 
 // ---------- tooltip ----------
@@ -3452,7 +3463,7 @@ function savedSecret() { try { return localStorage.getItem('f1live-secret') || '
 async function tokenFetch(opts, url = 'api/token') {
   for (let attempt = 0; attempt < 2; attempt++) {
     const secret = savedSecret();
-    const res = await fetch(url, { ...opts, headers: { ...(opts.headers || {}), ...(secret ? { 'X-F1Live-Secret': secret } : {}) } });
+    const res = await ask(url, { ...opts, headers: { ...(opts.headers || {}), ...(secret ? { 'X-F1Live-Secret': secret } : {}) } });
     if (res.status !== 401 || attempt) return res;
     const open = location.protocol === 'http:' && !/^(localhost|127\.)/.test(location.hostname);
     const typed = prompt(`This dashboard needs its secret for this:${open ? '\n\nThis address is not encrypted, so others on the network could read it. Use the https address if you have one.' : ''}`);
@@ -4045,6 +4056,9 @@ const ctx = {
   get state() { return state; }, get viewing() { return viewing; }, get replay() { return replay; }, get status() { return status; },
   get sessions() { return sessionList; }, get epoch() { return epoch; }, get listFailed() { return listFailed; }, get standings() { return standings; }, get fav() { return fav; }, get page() { return page; }, get delay() { return delay; },
   wantSessions: () => wantSessionList(), openSession: (id) => { if (viewing?.id === id) nav.go('live'); else openArchive(id); }, openSessions,
+  opening: () => (fetching ? {} : !viewing || !replay ? null : replay.error ? { error: replay.error } : replay.loading || replay.start == null || replay.atEnd ? {} : null),
+  openAgain: () => { if (replay && !replay.loading) replayInit(replay.toEnd); },
+  openReview: (id) => nav.go('strategy', { session: id, params: { at: 'end' } }),
   shownNow, shownHist, liveNow: () => Date.now() + offset - delay * 1000, toast: (t) => alerts.toast(t), hasSession, isLive, isRace: isRaceSession, sessionType, sessionName, sessionOver, runningOrder, qInfo,
   sessionKey: () => sessionKey(state), pitLossManual: () => pitLossManual,
   // A colour from the server, for a style attribute: six digits or nothing.
@@ -4054,6 +4068,8 @@ const ctx = {
   // Might something that isn't in the list be a session that just ended?
   listStale: () => spoilerFree && !status?.demo && !listWaived && !listFresh, spoilerCover, coverFor,
   // The session that is on, as far as this screen has got: a server answer about it would run ahead.
+  // Where what's on screen comes from: the label the views put on it.
+  source: () => (status?.demo && !viewing ? 'demo' : viewing ? (replay && !replay.atEnd ? 'replay' : 'recorded') : sessionOver() ? 'recorded' : 'live'),
   runningKey: () => (!viewing && hasSession() && !sessionOver() ? sessionKey(state) : null), listUnknown, oneCover, sesLabel, weekendLabel,
   fmtDay, fmtTime, fmtTimeSec, fmtLap,
   // A lap time on a scale: a tenth at least, and as many digits as its steps need.
@@ -4077,7 +4093,10 @@ function applyRoute(r, why) {
   }
   hideTip();
   if (page === 'live' || page === 'strategy') {
-    if (r.session && r.session !== viewing?.id) openArchive(r.session);
+    // Looking back (from History): to the end of the recording. Once: the address doesn't keep it.
+    const end = r.params.get('at') === 'end';
+    if (r.session && r.session !== viewing?.id) openArchive(r.session, end);
+    else if (end) { nav.sync(''); if (replay?.end && !secretSession(replay.id)) replaySeek(replay.end); }
     else if (!r.session && why === 'back' && viewing) backToLive();
   }
   if (page === 'live') insReset(); // drawn for the width the cards had

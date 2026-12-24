@@ -1,31 +1,36 @@
 // Strategy: the engine in strategy.js run on what's on screen, so it follows the broadcast delay and
 // replays, and drawn next to what it was worked out from. Used for the Strategy view and, in a
-// profile, as a card.
+// profile, as a card. Once the race is over it looks back instead: the strategy that was driven next to
+// what else there was, in the same panels.
 import { list } from './merge.js';
-import { analyse } from './strategy.js';
+import { analyse, review } from './strategy.js';
 import { median } from './stints.js';
-import { patch, xyChart, swatch } from './charts.js';
+import { patch, xyChart, swatch, kind as tag, source } from './charts.js';
 
 const EVERY = 4000; // ms between two calculations, however fast laps come in
 const COLOR = { SOFT: 'var(--soft)', MEDIUM: 'var(--medium)', HARD: 'var(--hard)', INTERMEDIATE: 'var(--inter)', WET: 'var(--wet)' };
+const LATE = 180000; // ms the last answer stays while a car is on its way to the flag
+const UNDER = { sc: 'safety car', vsc: 'VSC', red: 'red flag' };
 const cap = (c) => (c ? c.charAt(0).toUpperCase() + c.slice(1).toLowerCase() : '');
 const raceTime = (t) => `${Math.floor(t / 3600)}:${String(Math.floor((t % 3600) / 60)).padStart(2, '0')}:${(t % 60).toFixed(1).padStart(4, '0')}`;
 const signed = (v, d = 1) => `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(d)}`;
+// The panels, during the race and looking back.
+const TITLES = [['sv-h1', 'Plans to the flag', 'What else there was'], ['sv-h2', 'When to stop', 'How well the model fits']];
 let serial = 0;
 
 export function createStrategy(ctx, root, { card = false } = {}) {
   const { esc } = ctx, id = `st${++serial}`;
-  let result = null, good = null, first = null, key = '', at = 0, checked = 0, pick = ctx.store.get('stratDriver', '');
+  let result = null, late = null, good = null, first = null, key = '', at = 0, checked = 0, pick = ctx.store.get('stratDriver', '');
   const box = card ? '' : 'card';
 
   root.classList.add('sv-root');
   root.innerHTML = `<div class="${card ? 'sv' : 'page-in sv'}">
-    <section class="${box} sv-top"><div class="sv-head"></div><div class="sv-strip"></div></section>
+    <section class="${box} sv-top"><div class="sv-head"></div><div class="sv-strip"></div><div class="sv-verdict"></div></section>
     <div class="sv-none"></div>
     <div class="sv-cols">
       <div class="sv-main">
-        <section class="${box}"><div class="card-head"><h2>Plans to the flag</h2></div><div class="page-body sv-plans"></div></section>
-        <section class="${box}"><div class="card-head"><h2>When to stop</h2></div><div class="page-body sv-window"></div></section>
+        <section class="${box}"><div class="card-head"><h2 class="sv-h1">Plans to the flag</h2></div><div class="page-body sv-plans"></div></section>
+        <section class="${box}"><div class="card-head"><h2 class="sv-h2">When to stop</h2></div><div class="page-body sv-window"></div></section>
         <section class="${box}"><div class="card-head"><h2>Tyre wear</h2></div><div class="page-body sv-deg"></div></section>
       </div>
       <div class="sv-side">
@@ -62,35 +67,67 @@ export function createStrategy(ctx, root, { card = false } = {}) {
     key = k; at = now;
     result = { quick, n, r: n ? analyse({ state: ctx.state, history: h, driver: n, pitLossManual: ctx.pitLossManual(), race: ctx.isRace() }) : null };
     if (result.r?.ok) good = result;
+    // Over for this driver: look back. The answer stays the same until more laps come in.
+    const of = `${ctx.sessionKey()}|${n}|${ctx.viewing?.id || ''}|${ctx.epoch}`;
+    result.of = of;
+    result.rev = n && !result.r.ok && ctx.isRace() && (ctx.sessionOver() || /over/.test(result.r.reason)) ? review({ state: ctx.state, history: h, driver: n, pitLossManual: ctx.pitLossManual(), race: ctx.isRace() }) : null;
+    // The flag is out, but this car is still on its way to it.
+    if (!result.rev || result.rev.ok || !/last laps|isn't over/.test(result.rev.reason)) late = null;
+    else if (late?.of !== of) { late = { of, at: now }; setTimeout(ctx.touch, LATE + 50); }
   }
 
-  const tag = (kind) => `<span class="kind k-${kind}">${kind}</span>`;
   const tyre = (c) => ctx.tyreChip(c);
 
-  function head(n, r, waiting) {
-    const order = ctx.runningOrder();
-    const live = waiting ? `as of lap ${r.lap}: F1 hasn't said yet which tyres are on now` : ctx.replay ? 'at the replay\'s position' : ctx.delay ? `${ctx.fmtDelay(ctx.delay)} behind live, like the rest of the page` : 'as it runs';
-    patch(q('sv-head'), `${n}|${order.map(([x]) => x)}|${live}|${ctx.sessionKey()}`, () => `
-      <select class="sel sv-pick" data-sv-driver aria-label="Driver for the strategy">${order.map(([x, l]) => `<option value="${esc(ctx.tlaOf(x))}"${x === n ? ' selected' : ''}>P${esc(l.Position || '–')} ${esc(ctx.tlaOf(x))}${ctx.tlaOf(x) === ctx.fav ? ' ★' : ''}</option>`).join('')}</select>
-      <span class="sv-who"><span class="bar" style="background:${ctx.colorOf(n)}"></span><b>${esc(ctx.drivers()[n]?.FullName || ctx.tlaOf(n))}</b><span class="muted">${esc(live)}</span></span>`);
+  // Who got to the flag, and why the others can't be looked back on: car → reason, or nothing.
+  function outs() {
+    const total = Number(ctx.state.LapCount?.TotalLaps) || 0, last = {}, out = {};
+    let flag = Infinity;
+    for (const e of ctx.shownHist()) if (e.k === 'lap') { last[e.n] = e; if (total && e.lap >= total) flag = Math.min(flag, e.t); }
+    for (const [n, l] of ctx.runningOrder()) {
+      const home = last[n] && (last[n].lap >= total || last[n].t >= flag), used = list(ctx.state.TimingAppData?.Lines?.[n]?.Stints).map((x) => x.Compound);
+      if (!home && (l.Retired || l.Stopped)) out[n] = `out on lap ${(last[n]?.lap || 0) + 1}`;
+      else if (used.some((c) => c === 'INTERMEDIATE' || c === 'WET')) out[n] = 'drove on wet-weather tyres';
+    }
+    return out;
+  }
+  function head(n, r, { waiting, soon, over }) {
+    const order = ctx.runningOrder(), why = over ? outs() : {};
+    const live = waiting ? `as of lap ${r.lap}: F1 hasn't said yet which tyres are on now` : soon ? `as of lap ${r.lap}: the race is looked back on once this car is at the flag`
+      : over ? 'the race looked back on' : ctx.replay ? 'at the replay\'s position' : ctx.delay ? `${ctx.fmtDelay(ctx.delay)} behind live, like the rest of the page` : 'as it runs';
+    const src = ctx.source?.() || '';
+    const opt = ([x, l]) => `<option value="${esc(ctx.tlaOf(x))}"${x === n ? ' selected' : ''}>P${esc(l.Position || '–')} ${esc(ctx.tlaOf(x))}${ctx.tlaOf(x) === ctx.fav ? ' ★' : ''}${why[x] ? ` · ${why[x]}` : ''}</option>`;
+    patch(q('sv-head'), JSON.stringify([n, order.map(([x]) => x), live, ctx.sessionKey(), src, why]), () => {
+      const no = order.filter(([x]) => why[x]);
+      return `
+      <select class="sel sv-pick" data-sv-driver aria-label="Driver for the strategy">${no.length ? `<optgroup label="Finished">${order.filter(([x]) => !why[x]).map(opt).join('')}</optgroup><optgroup label="Can't be looked back on">${no.map(opt).join('')}</optgroup>` : order.map(opt).join('')}</select>
+      <span class="sv-who"><span class="bar" style="background:${ctx.colorOf(n)}"></span><b>${esc(ctx.drivers()[n]?.FullName || ctx.tlaOf(n))}</b>${src ? source(src) : ''}<span class="muted">${esc(live)}</span></span>`;
+    });
+  }
+  const cell = (k, v, sub) => `<div><span class="wx-k">${k}</span><span class="sv-v">${v}</span><span class="sv-s">${sub}</span></div>`;
+  const conf = (r) => cell('Confidence', `<span class="conf c-${r.confidence.level}"><i></i><i></i><i></i></span> ${cap(r.confidence.level)}`, 'how much there is to go on, not a chance of being right');
+  function strip(r) {
     const best = r.plans[0], w = r.window, stop = best?.stops[0];
-    const cell = (k, v, sub) => `<div><span class="wx-k">${k}</span><span class="sv-v">${v}</span><span class="sv-s">${sub}</span></div>`;
     patch(q('sv-strip'), JSON.stringify([r.ok, r.tyre, r.lap, w && [w.from, w.to, w.best, w.needed], best, r.confidence, r.model?.pitLoss]), !r.ok ? '' : () => [
       cell('Tyres now', `${tyre(r.tyre.compound)} ${r.tyre.age} laps`, `${cap(r.tyre.compound)}, ${r.tyre.fresh ? 'fitted new' : 'a used set'}, stint ${r.tyre.stint}`),
       cell('Next stop', stop && !w ? `Lap ${stop.lap}` : stop && w ? (w.from === w.to ? `Lap ${w.best}` : `Laps ${w.from}–${w.to}`) : 'None', stop ? `best on lap ${stop.lap}, to ${tyre(stop.compound)}` : best?.why ? 'fewer stops, less risk' : 'staying out is quickest'),
       cell('Finishing', best?.position ? `P${best.position.est}` : '–', best?.position ? (best.position.low === best.position.high ? 'if the plan holds' : `between P${best.position.low} and P${best.position.high}`) : 'too few gaps to say'),
       cell('A stop costs', `${r.model.pitLoss.secs} s`, esc(r.model.pitLoss.source)),
-      cell('Confidence', `<span class="conf c-${r.confidence.level}"><i></i><i></i><i></i></span> ${cap(r.confidence.level)}`, 'how much there is to go on, not a chance of being right'),
+      conf(r),
     ].join(''));
   }
 
-  // Every plan as a bar over the race: driven so far, then what it would take.
-  function plans(r) {
-    const total = r.totalLaps, pct = (v) => `${((v / total) * 100).toFixed(2)}%`;
+  // The lap axis that every plan's bar is drawn on.
+  function lapAxis(total) {
+    const pct = (v) => `${((v / total) * 100).toFixed(2)}%`;
     const bar = (c, from, to, planned, label) => (to > from ? `<span class="pl-b c-${esc(c)}${planned ? ' planned' : ''}" style="left:${pct(from)};width:calc(${pct(to - from)} - 2px)" data-tip="${esc(label)}"><span>${to - from >= total / 14 ? `${esc(c[0])} ${to - from}` : ''}</span></span>` : '');
-    const past = r.stints.map((s) => bar(s.compound, s.from, s.to, false, `Stint ${s.stint}: ${s.compound.toLowerCase()}, laps ${s.from + 1}–${s.to}`)).join('');
     const step = total > 50 ? 10 : 5, ticks = [];
     for (let l = 0; l <= total; l += step) ticks.push(l);
+    return { pct, bar, ticks: ticks.map((l) => `<span class="st-tick" style="left:${pct(l)}">${l}</span>`).join('') };
+  }
+  // Every plan as a bar over the race: driven so far, then what it would take.
+  function plans(r) {
+    const total = r.totalLaps, { pct, bar, ticks } = lapAxis(total);
+    const past = r.stints.map((s) => bar(s.compound, s.from, s.to, false, `Stint ${s.stint}: ${s.compound.toLowerCase()}, laps ${s.from + 1}–${s.to}`)).join('');
     const rows = r.plans.map((p, i) => {
       const legs = [{ lap: r.lap, compound: r.tyre.compound }, ...p.stops];
       const ahead = legs.map((s, k) => bar(s.compound, k ? s.lap : r.lap, legs[k + 1]?.lap ?? total, true, `${k ? 'Then' : 'Now'} ${s.compound.toLowerCase()} to lap ${legs[k + 1]?.lap ?? total}`)).join('');
@@ -102,7 +139,7 @@ export function createStrategy(ctx, root, { card = false } = {}) {
       </div>`;
     }).join('');
     const guessed = r.plans.some((p) => p.assumed);
-    patch(q('sv-plans'), JSON.stringify([r.plans, r.stints.map((s) => [s.from, s.to]), r.lap, r.elapsed]), `<div class="pls"><div class="pl pl-axis"><span></span><span class="pl-t">${ticks.map((l) => `<span class="st-tick" style="left:${pct(l)}">${l}</span>`).join('')}</span><span>${r.elapsed == null ? 'To the flag' : 'Race time'}</span><span>Finish</span></div>${rows}</div>
+    patch(q('sv-plans'), JSON.stringify([r.plans, r.stints.map((s) => [s.from, s.to]), r.lap, r.elapsed]), `<div class="pls"><div class="pl pl-axis"><span></span><span class="pl-t">${ticks}</span><span>${r.elapsed == null ? 'To the flag' : 'Race time'}</span><span>Finish</span></div>${rows}</div>
       ${r.timeNote ? `<p class="sv-note">${esc(r.timeNote)}</p>` : ''}
       <p class="hint chart-note">${tag('estimate')} Solid: laps driven. Outlined: still to come. ${r.elapsed == null ? 'Time from now to the flag' : 'Time for the whole race'}, against the quickest plan. The first is the one to go for.${guessed ? ' Some of these use a compound nobody has run enough here; its wear is a typical value, not one from this session.' : ''}</p>`);
   }
@@ -123,6 +160,8 @@ export function createStrategy(ctx, root, { card = false } = {}) {
     });
   }
 
+  // What the model makes of each compound, from the whole field.
+  const tyreTable = (r) => `<div class="table-wrap"><table class="tbl sv-cmp"><thead><tr><th>Compound</th><th class="num-c">Wear per lap</th><th class="num-c">New-tyre pace</th><th class="num-c hide-sm">Clean laps</th><th>From</th></tr></thead><tbody>${Object.entries(r.model.compounds).map(([c, x]) => `<tr${x.source === 'assumed' ? ' class="guess"' : ''}><td>${tyre(c)} <span class="hide-sm">${cap(c)}</span></td><td class="num-c b">${x.deg > 0 ? `${signed(x.deg, 3)} s` : '<span class="muted">none seen</span>'}</td><td class="num-c">${c === r.model.reference ? '<span class="muted">reference</span>' : `${signed(x.offset, 2)} s`}</td><td class="num-c hide-sm">${x.n}</td><td>${x.source === 'assumed' ? `${tag('estimate')} <span class="hide-sm">typical value</span>` : `${tag('estimate')} <span class="hide-sm">${x.stints} stint${x.stints === 1 ? '' : 's'} of the field${x.learnt != null ? `, ${Math.round(x.learnt * 100)}% settled by them` : ''}</span>`}</td></tr>`).join('')}</tbody></table></div>`;
   function wear(r) {
     const el = q('sv-deg'), width = el.clientWidth - 24;
     if (width < 100) return;
@@ -143,11 +182,52 @@ export function createStrategy(ctx, root, { card = false } = {}) {
       const all = st.flatMap((s) => s.points), ages = all.map((p) => p.age), ts = all.map((p) => p.t).sort((a, b) => a - b);
       const { svg, scale } = xyChart(series, { id: `${id}d`, width, height: 230, xMin: Math.min(...ages), xMax: Math.max(...ages, Math.min(...ages) + 4), yMin: ts[0] - 0.1, yMax: ts[ts.length - 1] + 0.1, yFmt: ctx.lapTick, yTitle: 'Lap time', xTitle: 'Laps on the set', ends: true, label: 'Lap time against tyre age, per stint', padL: 58 });
       ctx.chartReg[`${id}d`] = { scale, tip: (age) => `<b>${age} laps old</b>${st.map((s) => { const p = s.points.find((x) => x.age === age); return p ? `<div class="tip-row wide">${swatch(COLOR[s.compound], '', 14)}Stint ${s.stint}<span>${ctx.fmtLap(p.t)} on lap ${p.lap}</span></div>` : ''; }).join('') || '<div class="muted">No clean lap at this age</div>'}` };
-      const m = r.model.compounds;
       return `<div class="trace-wrap">${svg}</div>
-        <div class="table-wrap"><table class="tbl sv-cmp"><thead><tr><th>Compound</th><th class="num-c">Wear per lap</th><th class="num-c">New-tyre pace</th><th class="num-c hide-sm">Clean laps</th><th>From</th></tr></thead><tbody>${Object.entries(m).map(([c, x]) => `<tr${x.source === 'assumed' ? ' class="guess"' : ''}><td>${tyre(c)} <span class="hide-sm">${cap(c)}</span></td><td class="num-c b">${x.deg > 0 ? `${signed(x.deg, 3)} s` : '<span class="muted">none seen</span>'}</td><td class="num-c">${c === r.model.reference ? '<span class="muted">reference</span>' : `${signed(x.offset, 2)} s`}</td><td class="num-c hide-sm">${x.n}</td><td>${x.source === 'assumed' ? `${tag('estimate')} <span class="hide-sm">typical value</span>` : `${tag('estimate')} <span class="hide-sm">${x.stints} stint${x.stints === 1 ? '' : 's'} of the field${x.learnt != null ? `, ${Math.round(x.learnt * 100)}% settled by them` : ''}</span>`}</td></tr>`).join('')}</tbody></table></div>
+        ${tyreTable(r)}
         <p class="hint chart-note">Dots: this driver's clean laps ${tag('derived')} Lines: the trend through them ${tag('estimate')}, as driven. The table is for the whole field with the fuel taken out; what its laps can't settle is a typical value: burning it off makes laps ${r.model.fuelPerLap.toFixed(3)} s quicker each, which hides that much wear.</p>`;
     });
+  }
+
+  // ---------- looking back ----------
+  const stopsText = (stops) => (stops.length ? `lap ${stops.map((s) => `${s.lap}${s.under ? ` (${UNDER[s.under]})` : ''}`).join(' and ')}` : 'to the end');
+  function lookBack(r) {
+    const d = r.driven, best = r.plans[0], fit = r.fit, known = fit.attributed || [], off = fit.leftErrorS ?? fit.totalErrorS; // off: besides what is known
+    const count = (xs) => (xs.length ? `${xs.length} stop${xs.length > 1 ? 's' : ''}` : 'No stop');
+    const chain = (start, stops) => [start, ...stops.map((s) => s.compound)].map(tyre).join('');
+    const err = (x) => (x.margin ? `, give or take ${x.margin.toFixed(0)} s` : '');
+    patch(q('sv-strip'), `rv${JSON.stringify([d, best, fit, r.confidence])}`, () => [
+      cell('Driven', `<span class="sv-chain">${chain(d.start, d.stops)}</span>`, `${count(d.stops)}, ${stopsText(d.stops)}${d.position ? `; finished P${d.position}` : ''}`),
+      cell('Race time', d.measured == null ? '–' : raceTime(d.measured), d.measured == null ? 'not in what was saved' : `${tag('derived')} the real one, before any penalty`),
+      cell('In the model', raceTime(d.modelled), `${tag('estimate')} ${off == null ? 'the same race' : `the same race, ${Math.abs(off).toFixed(1)} s ${off < 0 ? 'quicker' : 'slower'} than it was${known.length ? `, besides ${known.length > 1 ? 'the time' : 'a time'} lost in the pits` : ''}`}`),
+      cell('Quickest plan', !best ? '–' : Math.abs(best.delta) < 0.05 ? 'Level' : `${signed(best.delta)} s`, best ? `${tag('estimate')} against the model${err(best)}` : 'nothing to compare with'),
+      conf(r),
+    ].join(''));
+    const word = !best ? 'Nothing to compare with' : { close: 'Too close to call', quicker: 'There was a quicker one', best: 'The best there was' }[r.verdict.level];
+    patch(q('sv-verdict'), JSON.stringify(r.verdict), `<b class="vd-w v-${r.verdict.level}">${/^Can't be told/.test(r.verdict.text) ? 'Can\'t be told' : word}</b><span>${esc(r.verdict.text.replace(/^(Too close to call\.|Can't be told: )\s*/, '').replace(/^./, (c) => c.toUpperCase()))}</span><span class="muted">${tag('estimate')} With hindsight: nobody knew during the race when a safety car would come or how the tyres would last.</span>`);
+
+    const end = r.laps || r.totalLaps, total = Math.max(r.totalLaps, end), { pct, bar, ticks } = lapAxis(total);
+    const zones = (ctx.traceBands?.(ctx.shownHist()) || []).filter((z) => z.kind !== 'red').map((z) => ({ ...z, from: Math.max(0, z.from - 1), to: Math.min(total, Math.max(z.to, z.from)) }));
+    const shade = zones.map((z) => `<i class="pl-z" style="left:${pct(z.from)};width:${pct(z.to - z.from)}"></i>`).join('');
+    const bars = (start, stops, planned) => [{ lap: 0, compound: start }, ...stops].map((s, i) => { const to = stops[i]?.lap ?? end; return bar(s.compound, s.lap, to, planned, `${cap(s.compound)}, laps ${s.lap + 1}–${to}${s.under ? `, fitted under a ${UNDER[s.under]}` : ''}`); }).join('');
+    const row = (cls, name, sub, start, stops, diff, dsub, time, tsub, why = '') => `<div class="pl ${cls}"><span class="pl-n"><b>${name}</b><span class="muted">${sub}</span></span><span class="pl-t">${shade}${bars(start, stops, cls !== 'driven')}</span>
+      <span class="pl-d"><b>${diff}</b><span class="muted">${dsub}</span></span>${why ? `<span class="pl-why">${why}</span>` : ''}<span class="pl-p"><b>${time}</b><span class="muted">${tsub}</span></span></div>`;
+    const rows = r.plans.map((p) => {
+      return row('', count(p.stops), stopsText(p.stops), p.start, p.stops, Math.abs(p.delta) < 0.05 ? 'level' : `${signed(p.delta)} s`, p.margin ? `± ${p.margin.toFixed(0)} s` : '', raceTime(p.modelled), 'model', p.thin ? 'Drives a tyre further than three cars did, so it is less sure than the others.' : p.assumed ? 'Uses a compound that was hardly seen here: its wear is a typical value.' : '');
+    }).join('');
+    patch(q('sv-plans'), `rv${JSON.stringify([d, r.plans, zones, end])}`, `<div class="pls back"><div class="pl pl-axis"><span></span><span class="pl-t">${ticks}</span><span>Difference</span><span>Race time</span></div>
+      ${row('driven', 'As driven', `${count(d.stops).toLowerCase()}, ${stopsText(d.stops)}`, d.start, d.stops, 'reference', '', raceTime(d.modelled), 'model')}${rows}</div>
+      <p class="hint chart-note">${tag('estimate')} Solid: what was driven. Outlined: what else was possible, quickest first, in clear air.${zones.length ? ' Shaded: safety car or VSC. A plan with a stop under one counts on a cheap stop that nobody knew was coming.' : ''} Every time here is the model's, so like is compared with like; the real race time isn't. A difference smaller than its ± says nothing.</p>`);
+
+    const line = (k, v, how) => `<div><dt>${k}</dt><dd>${v}</dd>${how}</div>`;
+    patch(q('sv-window'), `rv${JSON.stringify([d.measured, d.modelled, fit])}`, `<dl class="sv-dl">
+      ${line('The race as it was', d.measured == null ? 'not known' : raceTime(d.measured), tag('derived'))}
+      ${line('The same race in the model', raceTime(d.modelled), tag('estimate'))}
+      ${fit.totalErrorS == null ? '' : line('Difference', `${signed(fit.totalErrorS)} s`, tag('derived'))}
+      ${known.map((x) => line(`Of that, lap ${esc(x.lap)}: ${esc(x.what)}`, `${x.secs.toFixed(1)} s`, tag('estimate'))).join('')}
+      ${line(known.length ? 'What the model is off by, besides that' : 'What the model is off by', off == null ? 'not known' : `${signed(off)} s`, tag('derived'))}
+      ${line('Off on a typical clean lap', `${fit.medianErrorS.toFixed(2)} s, over ${fit.laps} laps`, tag('derived'))}</dl>
+      <p class="hint chart-note">How well the model repeats what really happened. The further off, the less the differences above are worth. Traffic, mistakes and saving fuel or tyres are in the real race and not in the model.</p>`);
+    patch(q('sv-deg'), `rv${JSON.stringify(r.model.compounds)}`, `${tyreTable(r)}<p class="hint chart-note">From the clean laps of the whole field over the whole race, with the fuel taken out. Compounds nobody ran are left out.</p>`);
   }
 
   function around(r) {
@@ -170,7 +250,7 @@ export function createStrategy(ctx, root, { card = false } = {}) {
 
   function basis(r) {
     const li = (xs) => `<ul class="sv-ul">${xs.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`;
-    patch(q('sv-from'), JSON.stringify([r.ok, r.inputs, r.assumptions, r.confidence]), `
+    patch(q('sv-from'), JSON.stringify([r.ok, r.inputs, r.assumptions, r.confidence, r.limitations]), `
       ${r.inputs.length ? `<h3 class="sub-h">Inputs</h3><dl class="sv-dl">${r.inputs.map((x) => `<div><dt>${esc(x.label)}</dt><dd>${esc(x.value)}</dd>${tag(x.kind)}</div>`).join('')}</dl>` : ''}
       ${r.ok ? `<h3 class="sub-h">Confidence: ${esc(r.confidence.level)}</h3>${li(r.confidence.reasons)}` : ''}
       ${r.assumptions.length ? `<h3 class="sub-h">Assumed</h3>${li(r.assumptions)}` : ''}
@@ -180,8 +260,10 @@ export function createStrategy(ctx, root, { card = false } = {}) {
 
   function render() {
     const frame = root.firstElementChild, base = card ? 'sv' : 'page-in sv';
+    const opening = ctx.opening?.(); // a saved session on its way to the screen, or one that didn't get there
     const cover = ctx.spoilerHold() ? ctx.spoilerCover(false) || { key: 'hold', html: '<div class="empty">Hidden until you\'ve watched the last session.</div>' } : null;
     const none = cover ? [cover.key, cover.html]
+      : !ctx.hasSession() && opening ? [`op|${opening.error || ''}`, opening.error ? `<div class="empty">Couldn't load the recording: ${esc(opening.error)}<br><br><button type="button" class="btn" data-sv-again>Try again</button></div>` : '<div class="empty">Loading the recording…</div>']
       : !ctx.hasSession() ? ['no', '<div class="empty">No session on screen. Strategy works during a race or sprint, live or replayed.<br><br><button type="button" class="btn" data-sv-open>Open a saved race</button></div>']
         : null;
     if (none) {
@@ -193,16 +275,22 @@ export function createStrategy(ctx, root, { card = false } = {}) {
     const { n } = result;
     let { r } = result;
     if (!r) { frame.className = `${base} is-none`; patch(q('sv-none'), 'wait', '<div class="empty">Waiting for the timing data…</div>'); return; }
-    // After a stop F1 can take a minute to say which tyres went on. Until then the last answer stays, and
-    // says so: taking the whole page away and bringing it back would throw the reader to the top.
+    // After a stop F1 can take a minute to say which tyres went on, and at the end the leader is home
+    // before the others. Until then the last answer stays, and says so: taking the whole page away and
+    // bringing it back would throw the reader to the top.
     const waiting = !r.ok && r.wait && good?.quick === result.quick && r.lap - good.r.lap <= 3;
-    if (waiting) r = good.r;
-    frame.className = `${base}${r.ok ? '' : ' is-off'}`;
-    head(n, r, waiting);
-    patch(q('sv-none'), r.ok ? 'ok' : r.reason, r.ok ? '' : `<div class="empty"><b>${esc(r.reason)}</b><br>${/out of/.test(r.reason) ? 'Pick another driver above.' : /over/.test(r.reason) ? 'In a replay, move back to a point during the race.' : 'It needs a race or sprint in the dry, and a few clean laps: usually from lap 4 or 5.'}</div>`);
+    const soon = !r.ok && late && good?.of === late.of && Date.now() - late.at < LATE;
+    if (waiting || soon) r = good.r;
+    const over = !r.ok && result.rev;
+    if (over) r = result.rev;
+    frame.className = `${base}${!r.ok ? ' is-off' : over ? ' is-back' : ''}`;
+    for (const [c, a, b] of TITLES) { const el = q(c), t = over ? b : a; if (el.textContent !== t) el.textContent = t; }
+    head(n, r, { waiting, soon, over });
+    patch(q('sv-none'), r.ok ? 'ok' : r.reason, r.ok ? '' : `<div class="empty"><b>${esc(r.reason)}</b><br>${over ? 'Another driver may work: pick one above.' : /out of/.test(r.reason) ? 'Pick another driver above.' : 'It needs a race or sprint in the dry, and a few clean laps: usually from lap 4 or 5.'}</div>`);
     basis(r);
     if (!r.ok) return;
-    plans(r); windowChart(r); wear(r); around(r);
+    if (over) return lookBack(r);
+    strip(r); plans(r); windowChart(r); wear(r); around(r);
   }
   root.addEventListener('change', (e) => {
     if (e.target.dataset.svDriver === undefined) return;
@@ -211,6 +299,6 @@ export function createStrategy(ctx, root, { card = false } = {}) {
     e.target.blur();
     ctx.touch();
   });
-  root.addEventListener('click', (e) => { if (e.target.closest('[data-sv-open]')) ctx.openSessions(); });
+  root.addEventListener('click', (e) => { if (e.target.closest('[data-sv-open]')) ctx.openSessions(); else if (e.target.closest('[data-sv-again]')) ctx.openAgain(); });
   return { show() {}, hide() {}, render };
 }

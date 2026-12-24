@@ -2,6 +2,7 @@
 // messages in the page, and as notifications. Nothing shows before the broadcast delay has reached
 // it, and nothing from a session that spoiler-free hides. What counts is set per device; Discord has
 // rules of its own on the server.
+import { ask } from './ask.js';
 import { CATEGORIES, defaultRules, matches, validateRules } from './notify-rules.js';
 import { patch } from './charts.js';
 
@@ -124,7 +125,7 @@ export function createAlerts(ctx, { btn, count, dialog, toasts }) {
   }
   const call = async (method, url, body, secret = false) => {
     const opts = { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
-    const res = secret ? await ctx.send(opts, url) : await fetch(url, opts);
+    const res = secret ? await ctx.send(opts, url) : await ask(url, opts);
     const d = await res.json().catch(() => ({}));
     if (!res.ok) throw Object.assign(new Error(d.error || `HTTP ${res.status}`), { status: res.status });
     return d;
