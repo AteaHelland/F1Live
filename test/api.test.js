@@ -37,6 +37,19 @@ test('the same strategy asked for many times is worked out once, until something
   assert.ok(b.plans.size <= 100);
 });
 
+test('history routes refuse what they can\'t answer', async (t) => {
+  const s = await startServer();
+  t.after(() => s.close());
+  for (const p of ['search?', 'trends?metric=race&', 'laps?', 'strategies?']) {
+    assert.equal((await s.api(`/api/history/${p}compound=HARD`)).status, 200, p);
+    for (const c of ['hard', 'HYPERSOFT', '__proto__']) assert.equal((await s.api(`/api/history/${p}compound=${c}`)).status, 400, p + c);
+  }
+  assert.equal((await s.api('/api/history/trends?metric=pits&compound=HARD')).status, 400);
+  assert.equal((await s.api('/api/history/strategies?circuit=X&code=Q')).status, 400);
+  assert.equal((await s.api('/api/strategy/review?id=2026/R01/R&driver=1')).status, 404);
+  assert.equal((await s.api('/api/strategy/review?id=live&driver=x')).status, 400);
+});
+
 test('a body that is too big is 413 everywhere, and alerts that are off are 503', async (t) => {
   const s = await startServer({ env: { ALERTS: '0' } });
   t.after(() => s.close());

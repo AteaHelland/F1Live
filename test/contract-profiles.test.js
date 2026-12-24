@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { startServer } from './helpers/run.js';
 import { missing } from './helpers/checks.js';
 
-const s = await startServer({ env: { F1LIVE_SECRET: 'x' } }); // not needed for profiles
+const s = await startServer({ env: { F1LIVE_SECRET: 'x' }, visitors: true }); // not needed for profiles
 after(() => s.close());
 const skip = await missing(s, '/api/profiles');
 const list = async () => (await s.api('/api/profiles')).body;
@@ -126,7 +126,7 @@ test('odd bodies: too large, not JSON, thousands deep, __proto__, from another w
 });
 
 test('at most 50', { skip }, async () => {
-  const a = await startServer();
+  const a = await startServer({ visitors: true });
   const p = await sample();
   const codes = [];
   for (let i = 0; i < 60; i++) codes.push((await a.api('/api/profiles', { body: { profile: { ...p, name: `TEST ${i}` } } })).status);

@@ -20,11 +20,11 @@ export function makeRace({ cars, model, total = 50, done = 25, fuel = 2.1 / tota
       for (let k = 1; k <= laps; k++) {
         lap++;
         let secs = car.base + offset + deg * (start + k) - fuel * lap + noise(car.num, lap);
-        if (i > 0 && k === 1) secs += loss + 0.6;
+        if (i > 0 && k === 1) secs += (typeof loss === 'function' ? loss(car.num, lap - 1) : loss) + 0.6;
         t += Math.round(secs * 1000);
         ends[car.num][lap] = t;
         raw.push({ t, s: KEY, k: 'lap', n: car.num, lap, time: fmtLap(Math.round(secs * 1000) / 1000) });
-        if (k === laps && i < car.stints.length - 1 && lap < last) raw.push({ t: t + 1000, s: KEY, k: 'pit', n: car.num, lap, dur: loss + 1 });
+        if (k === laps && i < car.stints.length - 1 && lap < last) raw.push({ t: t + 1000, s: KEY, k: 'pit', n: car.num, lap, dur: typeof loss === 'function' ? 22 : loss + 1 });
       }
     }
     App[car.num] = { GridPos: String(Object.keys(App).length + 1), Stints };

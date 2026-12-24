@@ -90,3 +90,73 @@ test('Strategy stays on screen, and in place, while F1 hasn\'t said which tyres 
   assert.deepEqual(r, { waiting: { moved: false, plans: 1, says: true }, known: { moved: false, says: false }, sameDriver: true });
   await page.context().close();
 });
+
+// ---------- the second review ----------
+// Safari doesn't correct the scroll position by itself, so neither does Chrome here.
+const awkward = async () => {
+  const page = await blank();
+  await page.evaluate(async () => {
+    window.place = await import('./place.js');
+    place.watchPlace();
+    document.body.innerHTML = '<style>* { overflow-anchor: none !important }</style><section class="page"></section><dialog style="width:100vw;max-width:100vw;height:90vh"></dialog>';
+    window.root = document.querySelector('.page');
+    root.innerHTML = `<div>${[600, 500, 1400, 500].map((h) => `<section style="height:${h}px"><div style="overflow-x:auto;width:200px"><p style="width:900px">wide</p></div></section>`).join('')}</div>`;
+    window.panels = root.querySelectorAll('section');
+  });
+  return page;
+};
+
+test('a table that scrolls by itself holds a redraw back for five seconds at most', { skip }, async () => {
+  const page = await awkward();
+  const ms = await page.evaluate(async () => {
+    const box = panels[0].firstElementChild, t = Date.now();
+    for (;;) {
+      box.scrollLeft = (Date.now() - t) % 300;
+      await new Promise(requestAnimationFrame);
+      await new Promise((r) => setTimeout(r, 0));
+      if (Date.now() - t > 100 && !place.scrolling()) return Date.now() - t;
+      if (Date.now() - t > 9000) return Infinity;
+    }
+  });
+  assert.ok(ms > 4000 && ms < 7000, `${ms} ms`);
+  await page.waitForTimeout(400);
+  assert.equal(await page.evaluate(() => place.scrolling()), false);
+  await page.context().close();
+});
+
+test('room kept at the end of the page is given back: on a bigger window, and at the top', { skip }, async () => {
+  const page = await awkward();
+  await page.evaluate(() => { scrollTo(0, 1e6); place.keepPlace(root, () => { panels[3].style.height = '100px'; }); });
+  assert.notEqual(await page.evaluate(() => root.style.minHeight), '');
+  await page.keyboard.press('Home');
+  await page.waitForFunction(() => scrollY === 0);
+  assert.equal(await page.evaluate(() => { place.keepPlace(root, () => {}); return root.style.minHeight; }), '');
+  await page.context().close();
+});
+
+test('with a dialog open over it the page behind stays in place too', { skip }, async () => {
+  const page = await awkward();
+  const moved = await page.evaluate(() => {
+    scrollTo(0, 900);
+    const at = panels[2].getBoundingClientRect().top, d = document.querySelector('dialog');
+    d.showModal();
+    place.keepPlace(root, () => { panels[0].style.height = '900px'; });
+    d.close();
+    return Math.round(panels[2].getBoundingClientRect().top - at);
+  });
+  assert.equal(moved, 0);
+  await page.context().close();
+});
+
+test('a finger lifted from something that was redrawn under it is known to be gone', { skip }, async () => {
+  const page = await awkward();
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 100, y: 300 }] });
+  await page.waitForFunction(() => place.scrolling());
+  await page.evaluate(() => { const el = document.elementFromPoint(100, 300).closest('section'); el.replaceWith(el.cloneNode(true)); });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await page.waitForTimeout(500);
+  const held = await page.evaluate(() => place.scrolling());
+  await page.context().close();
+  assert.equal(held, false);
+});

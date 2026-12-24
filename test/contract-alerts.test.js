@@ -125,7 +125,7 @@ describe('alerts', { concurrency: 4 }, () => {
   });
 
   test('push subscriptions: real push services only, known by the endpoint, at most 50', { skip }, async () => {
-    const s = await start({ env: { PUSH_CONTACT: 'mailto:test@example.org' } });
+    const s = await start({ visitors: true, env: { PUSH_CONTACT: 'mailto:test@example.org' } });
     const post = (body) => s.api('/api/alerts/push', { body });
     const ok = subscription('https://fcm.googleapis.com/fcm/send/TESTendpoint-0');
     for (const endpoint of ['http://fcm.googleapis.com/x', 'https://fcm.googleapis.com:8443/x', 'https://fcm.googleapis.com.evil.com/x', 'https://evil.com/fcm.googleapis.com', 'https://push.apple.com.evil.com/x', 'https://evilpush.apple.com/x', 'https://127.0.0.1/x', 'https://[::1]/x', 'https://169.254.169.254/x', 'https://user@fcm.googleapis.com/x', 'https://notify.windows.com.evil.com/x', 'file:///x', '', 5, null, `https://fcm.googleapis.com/${'x'.repeat(10000)}`]) {

@@ -88,3 +88,19 @@ test('a full disk: refused, and as it was', async (t) => {
   await assert.rejects(s.create(mine()), status(503));
   assert.equal(s.list().profiles.length, 5);
 });
+
+test('a file that can\'t be read is said, stays, and isn\'t written over', async (t) => {
+  const x = await setup(t), lines = [];
+  await fs.mkdir(x.file); // reading it fails, as with a wrong owner
+  await fs.writeFile(path.join(x.file, 'old'), 'kept');
+  const s = await new ProfileStore({ file: x.file, log: (...a) => lines.push(a.join(' ')) }).load();
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /profiles\.json is there but can't be read \(EISDIR\)/);
+  assert.equal(s.list().profiles.length, 5);
+  assert.equal(await fs.readFile(path.join(x.file, 'old'), 'utf8'), 'kept');
+  await s.create(mine());
+  assert.equal(await fs.readFile(path.join(`${x.file}.bad`, 'old'), 'utf8'), 'kept');
+  assert.equal((await x.open()).list().profiles.length, 6);
+  const none = []; await new ProfileStore({ file: path.join(x.dir, 'none.json'), log: (l) => none.push(l) }).load();
+  assert.deepEqual(none, [], 'nothing saved yet is no trouble');
+});

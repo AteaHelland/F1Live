@@ -37,7 +37,7 @@ async function api(answer) {
   const dataDir = tempDir();
   cleanup.push(() => removeDir(dataDir), () => new Promise((r) => { s.close(r); s.closeAllConnections(); }));
   const base = `http://127.0.0.1:${s.address().port}/f1`;
-  return { asked, dataDir, make: () => new Jolpica({ dataDir, base }) };
+  return { asked, dataDir, make: (log) => new Jolpica({ dataDir, base, log }) };
 }
 const row = (code, position, extra = {}) => ({ number: '1', position, positionText: position, Driver: { code, givenName: 'Test', familyName: code }, Constructor: { name: 'Test Team' }, ...extra });
 const RESULT = { RaceTable: { Races: [{ raceName: 'Test Grand Prix', date: '2025-03-16', Results: [
@@ -51,6 +51,16 @@ test('Jolpica: numbers are numbers, and people asking together share one request
   assert.equal(asked.length, 1);
   assert.deepEqual(a, b);
   assert.deepEqual(a.rows.map((r) => [r.code, r.pos, r.posText, r.grid, r.points, r.fastest]), [['ALF', 1, '1', 3, 25, true], ['BRA', 2, 'R', 0, 0, false]]);
+});
+
+test('Jolpica: answers that can\'t be kept are said once, and given all the same', async () => {
+  const { make, dataDir } = await api(() => RESULT), lines = [];
+  fs.writeFileSync(path.join(dataDir, 'jolpica'), ''); // a file where the folder should be
+  const j = make((l) => lines.push(l));
+  for (const round of [1, 2, 3]) assert.equal((await j.results(2025, round, 'race')).rows.length, 2);
+  assert.equal(lines.filter((l) => /can't be kept/.test(l)).length, 1, lines.join('\n'));
+  // Nobody there: which address was tried is for the log only.
+  await assert.rejects(new Jolpica({ dataDir, base: 'http://127.0.0.1:1/secret-path' }).results(2025, 1, 'race'), (e) => /Jolpica: can't be reached/.test(e.message));
 });
 
 test('Jolpica: kept on disk over a restart, and still there when the API is not', async () => {

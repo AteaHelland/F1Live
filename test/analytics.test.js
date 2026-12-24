@@ -113,6 +113,21 @@ test('digests are kept, made again when the session is saved anew, and damage is
   for (const id of ['../..', '', null, '__proto__']) await assert.rejects(x.make().session(id), status(400));
 });
 
+test('digests that can\'t be kept: one line, and everything still works', async (t) => {
+  const x = await archiveWith(t, [R(1), R(2), R(3)]);
+  await fs.writeFile(path.join(x.dir, 'analytics'), ''); // a file where the folder should be
+  const h = x.make();
+  assert.equal((await h.trends({ metric: 'race', season: 2025 })).source.sessions, 3);
+  assert.equal(x.logs.filter((l) => /digests can't be kept in .* \(/.test(l)).length, 1, x.logs.join('\n'));
+  // A session that can't be read: why, without where.
+  await fs.rm(path.join(x.dir, 'analytics'));
+  const f = path.join(x.dir, 'sessions', ...R(2)[0].split('/'), 'state.json');
+  await fs.rm(f); await fs.mkdir(f);
+  const r = await x.make().trends({ metric: 'race', season: 2025 });
+  assert.deepEqual(r.source.missing, [{ round: 2, why: 'its files can\'t be read' }]);
+  assert.match(x.logs.at(-1), /left out: its files can't be read \(EISDIR/);
+});
+
 test('search: by season, driver, team, event and words, a page at a time', async (t) => {
   const x = await archiveWith(t, [R(1), R(2), R(2, 'Q'), R(1, 'R', 2024), [...R(3).slice(0, 2), 'x']]), h = x.make();
   const find = (o) => h.search({ limit: 50, offset: 0, ...o });
@@ -132,6 +147,66 @@ test('a circuit over the years', async (t) => {
   const r = await x.make().laps({ circuit: 'c1' });
   assert.deepEqual(r.years.map((y) => [y.year, y.drivers.length, y.drivers[0].tla, y.drivers[0].time]), [[2025, 6, 'AAA', '1:20.000'], [2024, 6, 'AAA', '1:20.000']]);
   assert.deepEqual((await x.make().laps({})).circuits, ['C1', 'C2']);
+});
+
+// Ten cars on known tyres: 1–6 medium-hard, 7 and 8 soft-hard-hard, 9 hard-medium, 10 has a stint F1 left unnamed.
+function tyres(year, code = 'R', over = {}) {
+  const sets = (i) => (i < 6 ? [{ c: 'MEDIUM', laps: 15 + i }, { c: 'HARD' }] : i < 8 ? [{ c: 'SOFT', laps: 8 }, { c: 'HARD', laps: 16 }, { c: 'HARD' }] : [{ c: 'HARD', laps: 22 }, { c: 'MEDIUM' }]);
+  const x = makeRace({ cars: Array.from({ length: 12 }, (_, i) => ({ num: String(i + 1), tla: `D${String(i + 1).padStart(2, '0')}`, team: `T${i >> 1}`, base: 90 + i * 0.6, stints: sets(i) })), model, total: 40, done: 40, noise: noiseOf(0.1), status: 'Finalised', circuit: 'Ring', ...over });
+  x.state.TimingAppData.Lines['10'].Stints[1].Compound = 'UNKNOWN';
+  return [`${year}/R03 - Ring/${code}`, { year, round: 3, circuit: 'Ring', code, name: code === 'R' ? 'Race' : 'Sprint', meeting: 'Ring Grand Prix' }, x];
+}
+test('tyre strategies over the years, counted by hand', async (t) => {
+  const START = Date.UTC(2026, 10, 8, 17, 0, 0), vsc = [['6', START + 20 * 91000, 20], ['1', START + 22 * 91000, 22]];
+  const { make } = await archiveWith(t, [tyres(2025, 'R', { neutral: vsc }), tyres(2024), tyres(2023, 'R', { status: 'Started' }), tyres(2025, 'S'), ['2022/R03 - Ring/R', { year: 2022, round: 3, circuit: 'Ring', code: 'R', name: 'Race' }, '{broken'], R(1)]), h = make();
+  const none = await h.strategies({});
+  assert.deepEqual([none.circuits, none.years, none.circuit], [['C1', 'Ring'], [], null]);
+  const x = await h.strategies({ circuit: 'ring' });
+  assert.deepEqual(x.years.map((y) => [y.year, y.winner.tla, y.raceLaps, y.drivers.length]), [[2025, 'D01', 40, 10], [2024, 'D01', 40, 10]]);
+  assert.deepEqual(x.missing.map((m) => [m.year, m.why]), [[2023, 'it wasn\'t over when it was last saved'], [2022, 'its files are damaged']]);
+  assert.deepEqual([x.years[0].neutralised, x.years[0].neutral, x.years[1].neutral], [{ sc: 0, vsc: 1, red: 0 }, [{ kind: 'vsc', from: 20, to: 22 }], []]);
+  const d = x.years[0].drivers;
+  assert.deepEqual([d[0].pos, d[0].strategy, d[0].stops, d[0].stints.map((s) => [s.compound, s.from, s.to, s.laps])], [1, 'MEDIUM-HARD', 1, [['MEDIUM', 1, 15, 15], ['HARD', 16, 40, 25]]]);
+  assert.deepEqual([d.find((r) => r.tla === 'D10').strategy, d.find((r) => r.tla === 'D10').stops], [null, null]);
+  const s = x.summary;
+  assert.deepEqual([s.years, s.drivers, s.unknown], [2, 18, 2]);
+  assert.deepEqual(s.byYear[0], { year: 2025, id: '2025/R03 - Ring/R', strategies: ['MEDIUM-HARD'], n: 6, of: 9 });
+  assert.deepEqual(s.stops, [{ stops: 1, n: 14, share: 0.778 }, { stops: 2, n: 4, share: 0.222 }]);
+  assert.deepEqual(s.stints.map((c) => [c.compound, c.n, c.median, c.min, c.max]), [['SOFT', 4, 8, 8, 8], ['MEDIUM', 14, 18, 15, 20], ['HARD', 22, 21, 16, 25]]);
+  assert.match(x.notes.join(' '), /2 drivers' tyres aren't fully known.*Two years are/);
+  const soft = await h.strategies({ circuit: 'Ring', compound: 'SOFT' });
+  assert.deepEqual([soft.summary.drivers, soft.summary.stops, soft.years[0].winner.tla], [4, [{ stops: 2, n: 4, share: 1 }], 'D01']);
+  assert.equal((await h.strategies({ circuit: 'Ring', code: 'S' })).years.length, 1);
+  assert.deepEqual((await h.strategies({ circuit: 'Nowhere' })).years, []);
+  await assert.rejects(h.strategies({ circuit: 'Ring', code: 'Q' }), status(400));
+});
+
+test('only what was done on one compound', async (t) => {
+  const { make } = await archiveWith(t, [tyres(2025), R(1), R(1, 'Q')]), h = make();
+  const find = async (o) => (await h.search({ limit: 50, offset: 0, ...o })).sessions.map((s) => s.id);
+  const all = await h.search({ limit: 50, offset: 0 });
+  assert.deepEqual(all.facets.compounds, ['SOFT', 'MEDIUM', 'HARD']);
+  assert.deepEqual(await find({ compound: 'SOFT' }), ['2025/R03 - Ring/R']);
+  assert.deepEqual(await find({ compound: 'SOFT', driver: 'd07' }), ['2025/R03 - Ring/R']);
+  assert.deepEqual(await find({ compound: 'SOFT', driver: 'D01' }), []); // the softs were somebody else's
+  assert.deepEqual(await find({ compound: 'SOFT', team: 'T3' }), ['2025/R03 - Ring/R']);
+  assert.deepEqual(await find({ compound: 'WET' }), []);
+  // 0.6 s a place, less 0.04 s for each of the 4 laps that D05's tyres are younger, on some 91 s. That the
+  // stints are at different points of the race is taken out.
+  const race = await h.trends({ metric: 'race', season: 2025, compound: 'HARD' }), at = (k) => race.series.find((s) => s.key === k).points.find((p) => p.round === 3).value;
+  near(at('D05') - at('D01'), ((4 * 0.6 - 4 * 0.04) / 91) * 100, 0.1);
+  assert.match(race.notes.join(), /Only clean laps on hards/);
+  const soft = await h.trends({ metric: 'race', season: 2025, compound: 'SOFT' });
+  assert.deepEqual(soft.series, []);
+  assert.match(soft.source.missing.map((m) => m.why).join(), /too few clean laps on softs/);
+  const wear = await h.trends({ metric: 'tyres', season: 2025, compound: 'HARD' });
+  assert.ok(wear.series.length >= 5 && wear.series.every((s) => s.points.every((p) => Math.abs(p.value) < 0.08)));
+  await assert.rejects(h.trends({ metric: 'pits', season: 2025, compound: 'HARD' }), status(400));
+  // Best laps on it are the quickest of the laps on it, tyres and all.
+  const laps = (await h.laps({ circuit: 'Ring', code: 'R', compound: 'SOFT' })).years[0].drivers;
+  assert.deepEqual(laps.map((d) => d.tla), ['D07', 'D08']);
+  assert.ok(laps.every((d) => d.lap <= 8 && d.compound === 'SOFT'));
+  assert.equal((await h.laps({ circuit: 'Ring', code: 'R' })).compound, null);
 });
 
 test('statistics', () => {

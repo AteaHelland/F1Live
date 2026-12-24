@@ -273,6 +273,11 @@ test('digest: results in F1\'s final order, stints as F1 lists them, the VSCs co
     assert.equal(r.status, 200, r.text.slice(0, 200));
     assert.deepEqual(r.body.results.map(numOf), order(s));
     r.body.results.forEach((x, i) => assert.equal(Number(x.pos ?? x.position), i + 1));
+    // F1 names the best lap of every stint: it has to be on that stint here too.
+    for (const [n, l] of Object.entries(s.state.TimingAppData.Lines)) Object.values(l.Stints || {}).forEach((x, i) => {
+      const st = r.body.stints.find((y) => numOf(y) === n && y.stint === i + 1);
+      if (st && x.LapNumber && x.LapTime) assert.ok(x.LapNumber > st.from && x.LapNumber <= st.to, `${id} ${tlaOf(s, n)}: lap ${x.LapNumber} in ${st.from}-${st.to}`);
+    });
     if (id !== R) continue;
     const mine = {};
     for (const [n, l] of Object.entries(s.state.TimingAppData.Lines)) {

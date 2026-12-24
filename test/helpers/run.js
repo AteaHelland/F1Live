@@ -111,8 +111,10 @@ export function request(port, target, { method = 'GET', headers = {}, body, ms =
   });
 }
 
-export async function startServer({ env = {}, dataDir, sink } = {}) {
+// `visitors`: every api() call comes from somebody else, for tests that send more than one visitor may.
+export async function startServer({ env = {}, dataDir, sink, visitors = false } = {}) {
   const own = !dataDir;
+  let calls = 0;
   dataDir ||= tempDir();
   const p = await launch(() => ['server.js'], (port) => ({
     PORT: String(port), DATA_DIR: dataDir,
@@ -129,7 +131,7 @@ export async function startServer({ env = {}, dataDir, sink } = {}) {
     async api(target, { method, body, headers = {}, ...o } = {}) {
       const r = await request(p.port, target, {
         ...o, method: method || (body === undefined ? 'GET' : 'POST'),
-        headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers },
+        headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(visitors ? { 'X-Forwarded-For': `10.9.${++calls >> 8}.${calls & 255}` } : {}), ...headers },
         body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
       });
       let j;
