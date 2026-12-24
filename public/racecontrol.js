@@ -56,3 +56,17 @@ export function parseInvestigation(text) {
         : /\bINCIDENT\b.*\bNOTED\b|\bNOTED\b.*\bINCIDENT\b/.test(m) ? 'noted' : null;
   return stage && { stage, cars: carsIn(m) };
 }
+
+// When the pit entry was closed: messages [{ Utc, Message }] → [[from, to], …] in ms, to = Infinity while it is.
+export function pitClosures(messages) {
+  const out = [];
+  let from = null;
+  for (const m of messages) {
+    const x = /^PIT (?:LANE )?ENTRY (?:IS )?(CLOSED|OPEN)\b/.exec(String(m?.Message || '').toUpperCase().trim())?.[1];
+    if (!x || !m.Utc) continue;
+    const t = Date.parse(/Z$/.test(m.Utc) ? m.Utc : `${m.Utc}Z`);
+    if (x === 'CLOSED') from ??= t; else if (from != null) { out.push([from, t]); from = null; }
+  }
+  if (from != null) out.push([from, Infinity]);
+  return out;
+}

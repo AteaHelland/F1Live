@@ -6,8 +6,8 @@
 //   base (the driver's pace) + offset (the compound's) + deg × age of the tyres − fuel × lap
 // with the numbers read from clean laps of the whole field in this session, starting from typical ones. What it can't know is in LIMITATIONS.
 import { list, stintRanges } from './merge.js';
-import { NEUTRAL, cleanLaps, fitTrend, median, neutralTimes, parseLap, weightedMedian } from './stints.js';
-import { penaltiesOf } from './racecontrol.js';
+import { NEUTRAL, cleanLaps, fitTrend, median, neutralTimes, parseLap, setsOf, weightedMedian } from './stints.js';
+import { penaltiesOf, pitClosures } from './racecontrol.js';
 
 // Rough time lost to a green-flag pit stop, by circuit.
 export const PIT_LOSS = [
@@ -203,6 +203,20 @@ function solve(G, b) {
   return x;
 }
 
+// What everything else rests on: the fuel, the clean laps of the field, and the tyres read from them.
+function groundOf(state, entries, total) {
+  const sprint = /sprint/i.test(state.SessionInfo?.Name || '');
+  const kilos = fuelFor(Number(String(state.SessionInfo?.StartDate || '').slice(0, 4)) || 0);
+  const fuel = (kilos * KG) / (total * (sprint ? SPRINT_SHARE : 1));
+  // cleanLaps() goes by the leader's laps; for lapped cars the time says better what was slowed.
+  const zones = neutralTimes(entries), slowed = (a, b) => zones.some(([x, y]) => x < b && y > a);
+  const endOf = new Map(entries.filter((e) => e.k === 'lap').map((e) => [`${e.n}|${e.lap}`, e.t]));
+  const stints = cleanLaps(state, entries, { race: true })
+    .map((s) => ({ ...s, laps: s.laps.filter((p) => { const t = endOf.get(`${s.num}|${p.lap}`); return !slowed(t - p.t * 1000, t); }) }))
+    .filter((s) => s.laps.length >= 3);
+  return { sprint, kilos, fuel, slowed, stints, model: compoundModel(stints, fuel) };
+}
+
 // What stops have really cost here: the in and out lap against the driver's normal ones just before
 // and just after. Only ordinary stops, not ones with a penalty, a repair or a queue.
 function measuredLoss(stints, entries, slowed) {
@@ -343,16 +357,7 @@ export function analyse({ state, history, driver, atLap = null, pitLossManual = 
   const tyreOf = (n) => { const r = stintRanges(state.TimingAppData?.Lines?.[n]?.Stints); return r[r.length - 1]?.compound; };
   if (running.some(([n]) => WET.includes(tyreOf(n)))) return empty(driver, 'Wet or intermediate tyres are in use. How long those last depends on the weather, not on laps.', at);
 
-  const sprint = /sprint/i.test(state.SessionInfo?.Name || '');
-  const kilos = fuelFor(Number(String(state.SessionInfo?.StartDate || '').slice(0, 4)) || 0);
-  const fuel = (kilos * KG) / (total * (sprint ? SPRINT_SHARE : 1));
-  // cleanLaps() goes by the leader's laps; for lapped cars the time says better what was slowed.
-  const zones = neutralTimes(entries), slowed = (a, b) => zones.some(([x, y]) => x < b && y > a);
-  const endOf = new Map(entries.filter((e) => e.k === 'lap').map((e) => [`${e.n}|${e.lap}`, e.t]));
-  const stints = cleanLaps(state, entries, { race: true })
-    .map((s) => ({ ...s, laps: s.laps.filter((p) => { const t = endOf.get(`${s.num}|${p.lap}`); return !slowed(t - p.t * 1000, t); }) }))
-    .filter((s) => s.laps.length >= 3);
-  const model = compoundModel(stints, fuel);
+  const { sprint, kilos, fuel, slowed, stints, model } = groundOf(state, entries, total);
   const { compounds, reference } = model;
   // The laps of the race all cars drove lately: track and weather as they are now.
   model.now = median([...model.effect].sort((a, b) => a[0] - b[0]).slice(-8).map(([, v]) => v)) || 0;
@@ -548,7 +553,6 @@ export function analyse({ state, history, driver, atLap = null, pitLossManual = 
     ...DRY.filter((c) => compounds[c].rawDeg < 0).map((c) => `${cap(c)} shows no wear in these laps; counted as none`),
     ...(enough ? ['The other cars keep their pace and take their own best plan'] : []),
   ];
-  const slim = Object.fromEntries(Object.entries(compounds).map(([c, m]) => [c, { offset: round(m.offset), deg: round(m.deg, 4), n: m.n, stints: m.stints, source: m.source, learnt: round(m.learnt, 2), r2: round(m.r2, 2) }]));
   return {
     ok: true, reason: null, driver, lap, totalLaps: total,
     tyre: { compound: own.compound, age: own.age, fresh: own.fresh, stint: own.ranges.length },
@@ -562,12 +566,14 @@ export function analyse({ state, history, driver, atLap = null, pitLossManual = 
         points: (s?.laps || []).map((p) => ({ lap: p.lap, age: p.age, t: p.t })),
       };
     }),
-    model: { compounds: slim, reference, base: round(own.base), fuelPerLap: round(fuel, 4), outLap: OUT_LAP, pitLoss },
+    model: { compounds: slimOf(compounds), reference, base: round(own.base), fuelPerLap: round(fuel, 4), outLap: OUT_LAP, pitLoss },
     window, plans, undercut, overcut, threats, neutral, elapsed, timeNote: `${NO_MORE}.`,
     field: { running: field.length + 1, usable: usable.length + (myGap != null ? 1 : 0) },
     confidence, inputs, assumptions, limitations: LIMITATIONS,
   };
 }
+
+const slimOf = (compounds) => Object.fromEntries(Object.entries(compounds).map(([c, m]) => [c, { offset: round(m.offset), deg: round(m.deg, 4), n: m.n, stints: m.stints, source: m.source, learnt: round(m.learnt, 2), r2: round(m.r2, 2) }]));
 
 // Race time so far, to within a second or two. F1 sends no time for the first lap, but its session
 // clock counts down from the start: two hours for a race, one for a sprint. After a red flag that no
@@ -582,3 +588,359 @@ function elapsedOf(state, entries, driver, lap, sprint) {
   if (gone < 0 || opening < 50 || opening > 200) return null; // that wasn't the start
   return round((e.t - start) / 1000 - FEED_LAG, 1);
 }
+
+// ---------- looking back ----------
+// The race a driver drove, against the races they could have driven with other tyres and stops. Both
+// are worked out by the same model, so what it gets wrong about the driver or the day is wrong in both.
+// Laps under a safety car count as they went for the cars around, and a stop costs what one cost at
+// that moment: with hindsight, in other words.
+const LANE = [-10000, 15000];  // ms around the line at the end of a lap in which a stop there takes place
+const NEUTRAL_KIND = { 4: 'sc', 5: 'red', 6: 'vsc', 7: 'vsc' };
+const MAX_REVIEW_STOPS = 5;
+const REPAIR = 60;             // s in the pit lane more than usual: a repair, not a stop
+const SLOW_STOP = 2;           // s more than usual: that much differs from stop to stop anyway
+const LONG = 8;                // clean laps of a stint that say something of how the tyres wore
+const SEEN_BY = 3;             // cars that have to have driven a tyre to an age for it to count as seen
+const REVIEW_LIMITS = [
+  'Traffic and track position aren\'t modelled, and they decide many races: a plan that is quicker alone on the track can be slower behind other cars.',
+  'How a stop went isn\'t judged: every stop costs the usual time, whatever went wrong or was served at it.',
+  'Tyres are taken to wear alike on every car. Where this driver\'s own long stints clearly say otherwise the margin is wider for it, but on a tyre this driver hardly used nobody can tell.',
+  'Tyres are taken to lose the same time every lap. No plan runs a compound for longer than somebody did.',
+  'Which sets of tyres a team had left isn\'t known. New sets are assumed for the plans, and any compound that somebody ran.',
+  'What the others would have done in answer isn\'t known.',
+];
+
+// [{ kind, from, to }] in feed time.
+function slowZones(entries) {
+  const out = [];
+  let on = null;
+  for (const e of entries) {
+    if (e.k !== 'ts') continue;
+    const kind = NEUTRAL_KIND[e.status] || null;
+    if (on && kind === on.kind) continue;
+    if (on) { on.to = e.t; out.push(on); }
+    on = kind ? { kind, from: e.t, to: Infinity } : null;
+  }
+  if (on) out.push(on);
+  return out;
+}
+const shareOf = (zones, a, b, kind) => zones.reduce((s, z) => (!kind || z.kind === kind ? s + Math.max(0, Math.min(b, z.to) - Math.max(a, z.from)) : s), 0) / (b - a);
+const wordOf = { sc: 'the safety car', vsc: 'the VSC' };
+
+export function review({ state, history, driver, pitLossManual = 0, race = null }) {
+  driver = String(driver ?? '');
+  const entries = Array.isArray(history) ? history : history?.entries || [];
+  const no = (reason, extra) => ({
+    ok: false, reason, driver, totalLaps: null, driven: null, plans: [], verdict: null, fit: null, model: null,
+    confidence: { level: 'low', score: 0, reasons: [reason] }, inputs: [], assumptions: [], limitations: REVIEW_LIMITS, laps: null, ...extra,
+  });
+  if (!(race ?? state?.SessionInfo?.Type === 'Race')) return no('Only races and sprints can be looked back on.');
+  if (!state.TimingData?.Lines || !Object.hasOwn(state.TimingData.Lines, driver) || !state.TimingData.Lines[driver]) return no('This driver has no timing in this session.');
+  const total = Number(state.LapCount?.TotalLaps) || 0, me = state.TimingData.Lines[driver];
+  if (!total) return no('F1 hasn\'t sent the number of laps for this race.');
+  const ends = {}; // car → lap → its entry
+  for (const e of entries) if (e.k === 'lap' && e.lap > 0) (ends[e.n] ||= {})[e.lap] = e;
+  const N = Math.max(0, ...Object.keys(ends[driver] || {}).map(Number)), at = { totalLaps: total };
+  // The flag falls for the first car to do all the laps; everyone else is done at the line after it.
+  const flag = Math.min(...Object.values(ends).map((l) => l[total]?.t ?? Infinity)), over = OVER.includes(state.SessionStatus?.Status);
+  const home = N >= total || (N > 0 && ends[driver][N].t >= flag) || (over && flag === Infinity && !me.Retired && !me.Stopped);
+  if (!home && (me.Retired || me.Stopped)) return no('This driver didn\'t finish.', at);
+  if (!home) return no(over ? 'This driver\'s last laps aren\'t in the history.' : 'The race isn\'t over for this driver.', at);
+
+  const app = state.TimingAppData?.Lines || {}, zones = slowZones(entries);
+  const tyresOf = (n) => { const sets = list(app[n]?.Stints); return setsOf(stintRanges(sets).map((r, i) => ({ ...r, startAge: Number(sets[i].StartLaps) || 0 })).filter((r) => r.to > r.from)); };
+  const mine = tyresOf(driver);
+  if (!mine.length) return no('F1 sent no tyres for this driver.', at);
+  mine[mine.length - 1].to = N;
+  if (mine.some((r) => WET.includes(r.compound))) return no('This driver used intermediate or wet tyres. What those were worth depended on the weather, not on laps.', at);
+  if (mine.some((r) => !DRY.includes(r.compound))) return no('F1 didn\'t say which tyres this driver was on throughout.', at);
+  const from1 = ends[driver][1]?.t ?? ends[driver][Math.min(...Object.keys(ends[driver]).map(Number))].t, to1 = ends[driver][N].t;
+  if (zones.some((z) => z.kind === 'red' && z.to > from1 - 90000 && z.from < to1)) return no('There was a red flag: everyone could change tyres for nothing, so the stops can\'t be weighed up.', at);
+  const { sprint, kilos, fuel, slowed, stints, model } = groundOf(state, entries, total), { compounds } = model;
+
+  // ---------- every car's laps, taken apart ----------
+  const cars = new Map();
+  const carAt = (n) => {
+    if (cars.has(n)) return cars.get(n);
+    const sets = n === driver ? mine : tyresOf(n), laps = stints.filter((s) => s.num === n && compounds[s.compound]);
+    const left = laps.map((s) => s.laps.map((p) => p.t + fuel * p.lap - compounds[s.compound].offset - compounds[s.compound].deg * p.age - (model.effect.get(p.lap) || 0)));
+    const base = median(left.flat());
+    const c = { n, sets, base, off: left.map((v) => v.map((x) => x - base)), long: laps.map((s, i) => ({ compound: s.compound, pts: s.laps.map((p, j) => [p.age, left[i][j]]) })).filter((s) => s.pts.length >= LONG), pits: new Set(entries.filter((e) => e.k === 'pit' && e.n === n).map((e) => e.lap)) };
+    cars.set(n, c);
+    return c;
+  };
+  // How much of a lap was driven at racing speed (0 to 1): the rest tells nothing of the tyres.
+  const paceIn = (n, l) => { const b = ends[n]?.[l]?.t, a = ends[n]?.[l - 1]?.t; return b && a && b > a ? 1 - Math.min(1, shareOf(zones, a, b)) : 1; };
+  const tyreAt = (c, l) => { const r = c.sets.find((x) => l > x.from && l <= x.to); return r && compounds[r.compound] ? compounds[r.compound].offset + compounds[r.compound].deg * (l - r.from + r.startAge) : null; };
+  const pitLap = (c, l) => c.pits.has(l) || c.pits.has(l - 1) || c.sets.some((r, i) => (i && l === r.from + 1) || (i < c.sets.length - 1 && l === r.to));
+  // What a lap took besides the driver and the tyres: fuel and track, or, where it was slowed, what it
+  // took the cars that were near on the road then and didn't stop.
+  const common = (n, l) => {
+    const fx = model.effect.get(l);
+    if (fx !== undefined && paceIn(n, l) === 1) return fx - fuel * l;
+    const t = ends[n]?.[l]?.t, near = [];
+    for (const m of Object.keys(ends)) {
+      const e = ends[m][l], secs = parseLap(e?.time), c = m !== n && secs && carAt(m), tyre = c && c.base != null && !pitLap(c, l) ? tyreAt(c, l) : null;
+      if (tyre != null) near.push([Math.abs(e.t - t), secs - c.base - paceIn(m, l) * tyre]);
+    }
+    near.sort((a, b) => a[0] - b[0]);
+    return median(near.slice(0, 5).map((x) => x[1]));
+  };
+  const own = carAt(driver), clean = own.off.flat();
+  if (clean.length < 3) return no('Too few clean laps of this driver to go by.', at);
+
+  // ---------- what a stop cost, and when ----------
+  const green = pitLossManual ? pitLossFor(state, pitLossManual) : measuredLoss(stints, entries, slowed) || pitLossFor(state);
+  const lanes = entries.filter((e) => e.k === 'pit' && e.dur > 0), usual = median(lanes.map((e) => e.dur));
+  const stopShare = (n, l, kind) => { const t = ends[n]?.[l]?.t; return t ? shareOf(zones, t + LANE[0], t + LANE[1], kind) : 0; };
+  // Under a VSC or safety car: from the cars that stopped under it, against the ones that drove on.
+  const slowLoss = {};
+  for (const kind of ['sc', 'vsc']) {
+    const costs = [];
+    for (const e of lanes) {
+      const a = parseLap(ends[e.n]?.[e.lap]?.time), b = parseLap(ends[e.n]?.[e.lap + 1]?.time), c = carAt(e.n);
+      if (!a || !b || e.lap < 2 || e.dur > usual + 2 || c.base == null || stopShare(e.n, e.lap, kind) < 0.8) continue;
+      const should = [e.lap, e.lap + 1].map((l) => { const x = common(e.n, l), y = tyreAt(c, l); return x == null || y == null ? null : c.base + x + paceIn(e.n, l) * y; });
+      if (should.every((v) => v != null)) costs.push(a + b - should[0] - should[1]);
+    }
+    const m = median(costs);
+    slowLoss[kind] = costs.length >= 3 && m > 3 && m < green.secs + 5 && !pitLossManual ? { secs: round(m, 1), source: `worked out from ${costs.length} stops under it` } : { secs: round(green.secs * NEUTRAL_LOSS[kind], 1), source: `${Math.round(NEUTRAL_LOSS[kind] * 100)}% of a normal stop` };
+  }
+  const closed = pitClosures(list(state.RaceControlMessages?.Messages));
+  const stopAt = Array.from({ length: N + 1 }, (_, l) => {
+    const t = ends[driver][l]?.t;
+    if (!t || l < 1 || l >= N) return null;
+    const sc = stopShare(driver, l, 'sc'), vsc = stopShare(driver, l, 'vsc');
+    return { cost: green.secs * (1 - sc - vsc) + slowLoss.sc.secs * sc + slowLoss.vsc.secs * vsc + OUT_LAP, under: sc >= 0.5 ? 'sc' : vsc >= 0.5 ? 'vsc' : null, slow: sc + vsc > 0, open: !closed.some(([a, b]) => t > a && t < b) };
+  });
+
+  // ---------- the time of a race with other tyres ----------
+  // Laps and the ages of the tyres in them, added up from the start and counted for as much of a lap as
+  // was at racing speed: a stint is then a difference of two sums.
+  const W = [0], WL = [0];
+  for (let l = 1; l <= N; l++) { const w = l === 1 ? 1 : paceIn(driver, l); W.push(W[l - 1] + w); WL.push(WL[l - 1] + w * l); }
+  const useIn = (a, b, age) => [W[b] - W[a], WL[b] - WL[a] + (age - a) * (W[b] - W[a])];
+  const stintOf = (c, a, b, age) => { const [n, ages] = useIn(a, b, age); return n * compounds[c].offset + ages * compounds[c].deg; };
+  const costOf = (sets) => sets.reduce((s, r, i) => s + stintOf(r.compound, r.from, r.to, r.startAge) + (i ? stopAt[r.from]?.cost ?? green.secs + OUT_LAP : 0), 0);
+
+  // The rest is the same whatever the tyres: the driver, the day and the first lap as it was.
+  const lap1 = elapsedOf(state, entries, driver, 1, sprint), measured = elapsedOf(state, entries, driver, N, sprint);
+  let shared = 0, unknown = 0;
+  for (let l = 1; l <= N; l++) {
+    const x = l === 1 ? (lap1 != null ? lap1 - own.base - tyreAt(own, 1) : -fuel + (model.effect.get(2) || 0)) : common(driver, l);
+    if (x == null) unknown++;
+    shared += own.base + (x ?? -fuel * l);
+  }
+  const drivenCost = costOf(mine), modelled = shared + drivenCost;
+  const timed = measured ?? (ends[driver][1] ? (to1 - ends[driver][1].t) / 1000 : null);
+  const totalError = timed == null ? null : modelled - timed - (measured == null ? own.base + tyreAt(own, 1) - fuel + (model.effect.get(2) || 0) : 0);
+
+  // What the model leaves out on purpose and can be put a number on: time in the pits without new tyres
+  // (a penalty, a repair) and stops that took long. Any other plan would have had to serve or suffer it
+  // as well. What is left is how far the model is off for this driver.
+  const extra = [];
+  for (const e of lanes.filter((x) => x.n === driver && x.lap <= N)) {
+    const more = e.dur - usual, changed = mine.some((r, i) => i && Math.abs(r.from - e.lap) <= 1);
+    if (!changed) extra.push({ lap: e.lap, secs: round((stopAt[e.lap]?.cost ?? green.secs + OUT_LAP) - OUT_LAP + more, 1), what: 'in the pits without new tyres' });
+    else if (more > SLOW_STOP) extra.push({ lap: e.lap, secs: round(more, 1), what: 'longer at a stop than usual' });
+  }
+  const left = totalError == null ? null : totalError + extra.reduce((s, x) => s + x.secs, 0);
+
+  // ---------- the plans ----------
+  const longest = {}, stopped = mine.slice(1).map((r) => ({ lap: r.from, compound: r.compound, under: stopAt[r.from]?.under || null }));
+  for (const n of Object.keys(ends)) for (const r of carAt(n).sets) longest[r.compound] = Math.max(longest[r.compound] || 0, Math.min(r.to, Math.max(...Object.keys(ends[n]).map(Number))) - r.from + r.startAge);
+  const ran = DRY.filter((c) => longest[c] > 0 && compounds[c].n > 0);
+  const best = (seq, quiet) => {
+    // Stint by stint: the least up to a stop on each lap, given the best way to the stop before.
+    const ageOf = (i) => (i === 0 && seq[0] === mine[0].compound ? mine[0].startAge : 0);
+    let row = [{ at: 0, cost: 0, stops: [] }];
+    for (let i = 0; i < seq.length; i++) {
+      const last = i === seq.length - 1, next = new Map();
+      for (const p of row) {
+        const most = Math.min(N, p.at + longest[seq[i]] - ageOf(i));
+        for (let l = last ? N : p.at + MIN_STINT; l <= (last ? N : most); l++) {
+          if (l - p.at < MIN_STINT || l > most) continue;
+          const stop = last ? null : stopAt[l];
+          if (!last && (!stop || !stop.open || (quiet && stop.slow))) continue;
+          const cost = p.cost + stintOf(seq[i], p.at, l, ageOf(i)) + (stop?.cost || 0);
+          if (!(next.get(l)?.cost <= cost)) next.set(l, { at: l, cost, stops: last ? p.stops : [...p.stops, { lap: l, compound: seq[i + 1], under: stop.under }] });
+        }
+      }
+      row = [...next.values()];
+    }
+    return row[0] || null;
+  };
+  const needTwo = !sprint, plans = [];
+  const isDriven = (seq, stops) => seq.join() === mine.map((r) => r.compound).join() && stops.every((x, i) => x.lap === stopped[i].lap);
+  const seqs = (k) => (k ? seqs(k - 1).flatMap((q) => ran.map((c) => [...q, c])) : ran.map((c) => [c]));
+  const counts = new Set([...(sprint ? [0] : []), 1, 2, ...(stopped.length > 2 && stopped.length <= MAX_REVIEW_STOPS ? [stopped.length] : [])]);
+  for (const k of counts) {
+    for (const seq of seqs(k)) {
+      if (needTwo && new Set(seq).size < 2) continue;
+      const a = best(seq, false), b = a && a.stops.some((x) => x.under) ? best(seq, true) : null;
+      for (const p of [a, b]) if (p && !isDriven(seq, p.stops)) plans.push({ start: seq[0], seq, stops: p.stops, delta: p.cost - drivenCost, sets: seq.map((c, i) => ({ compound: c, from: i ? p.stops[i - 1].lap : 0, to: p.stops[i]?.lap ?? N, startAge: i === 0 && c === mine[0].compound ? mine[0].startAge : 0 })) });
+    }
+  }
+  plans.sort((a, b) => a.delta - b.delta || a.stops.length - b.stops.length);
+
+  // ---------- how sure a difference is ----------
+  // Three things: the tyres, as far as the two races use them differently; how much a stint is off by
+  // itself, which shows in every stint that was driven; and the price of the stops they don't share.
+  const offs = [...cars.values()].flatMap((c) => c.off.filter((v) => v.length >= 5).map((v) => median(v)));
+  const stintOff = Math.max(0.05, 1.48 * (median(offs.map(Math.abs)) ?? 0.2));
+  // The quickest of many plans that are really as good as each other comes out well ahead by luck
+  // alone: about √(2·ln m) deviations for m of them. Only what is beyond that counts.
+  // Not every car wears its tyres alike, and the model knows one slope per compound. What is left in a
+  // long stint once the model is taken out shows how far this car is from it (s more a lap), and all the
+  // cars together how far a car usually is, beyond what the scatter of the laps makes of it.
+  const ownWear = wearOf(cars, driver, compounds);
+  const luck = Math.max(BAND, Math.sqrt(2 * Math.log(Math.max(2, new Set(plans.map((p) => p.seq.join())).size))));
+  const stopOff = /^worked out|^set/.test(green.source) ? STOP_OFF : 2 * STOP_OFF;
+  const marginOf = (sets) => {
+    const diff = Object.fromEntries(DRY.map((c) => [c, [0, 0]])), same = (l) => { const f = (x) => x.find((r) => l > r.from && l <= r.to), a = f(sets), b = f(mine); return a.compound === b.compound && a.startAge - a.from === b.startAge - b.from; };
+    for (const [x, sign] of [[sets, 1], [mine, -1]]) for (const r of x) { const u = useIn(r.from, r.to, r.startAge); diff[r.compound][0] += sign * u[0]; diff[r.compound][1] += sign * u[1]; }
+    let v = Math.max(0, model.variance(diff));
+    for (const x of [sets, mine]) for (const r of x) { let n = 0; for (let l = r.from + 1; l <= r.to; l++) if (!same(l)) n += W[l] - W[l - 1]; v += (stintOff * n) ** 2; }
+    const laps = (x) => new Set(x.slice(1).map((r) => r.from)), a = laps(sets), b = laps(mine);
+    v += stopOff ** 2 * ([...a].filter((l) => !b.has(l)).length + [...b].filter((l) => !a.has(l)).length);
+    // And whatever the model gets wrong about this driver's race as it was driven.
+    const aged = Object.fromEntries(DRY.map((c) => [c, diff[c][1]])), wear = ownWear.of(aged);
+    return Math.hypot(Math.max(TOSS_UP, luck * Math.sqrt(v + wear.variance)) + wear.bias, left || 0);
+  };
+  // A tyre counts as known up to an age that three cars drove it to. Beyond that a straight line through
+  // younger laps is all there is.
+  const seen = Object.fromEntries(ran.map((c) => {
+    const on = stints.filter((s) => s.compound === c), oldest = {};
+    for (const s of on) for (const p of s.laps) oldest[s.num] = Math.max(oldest[s.num] || 0, p.age);
+    const ages = Object.values(oldest).sort((a, b) => b - a);
+    return [c, { laps: on.reduce((n, s) => n + s.laps.length, 0), cars: ages.length, ages, to: ages[SEEN_BY - 1] || 0 }];
+  }));
+  const thinOf = (sets) => {
+    const out = [];
+    for (const c of new Set(sets.map((r) => r.compound))) {
+      const to = Math.max(...sets.filter((r) => r.compound === c).map((r) => r.startAge + r.to - r.from)) - 1, n = seen[c].ages.filter((a) => a >= to - 1).length; // the lap in is never a clean one
+      if (n < SEEN_BY) out.push(`${n ? `only ${n} ${n === 1 ? 'car' : 'cars'}` : 'no car'} had clean laps on ${c.toLowerCase()} tyres as old as this plan drives them (${to + 1} laps); there are ${seen[c].laps} clean laps on them by ${seen[c].cars} ${seen[c].cars === 1 ? 'car' : 'cars'}${seen[c].to ? `, ${SEEN_BY} of which got to ${seen[c].to}` : ''}`);
+    }
+    return out.length ? `${out.join('; ')}.`.replace(/^./, (x) => x.toUpperCase()) : null;
+  };
+  const title = (start, stops) => `${stops.length ? `${stops.length} ${stops.length === 1 ? 'stop' : 'stops'}` : 'No stops'} · ${[start, ...stops.map((x) => x.compound)].map(cap).join(' → ')}`;
+  const pick = [], add = (p) => { if (p && !pick.includes(p)) pick.push(p); };
+  const quiet = plans.find((p) => !p.stops.some((x) => x.under));
+  const same = plans.filter((p) => p.seq.join() === mine.map((x) => x.compound).join());
+  add(plans[0]); add(quiet); add(same[0]); add(same.find((p) => !p.stops.some((x) => x.under)));
+  for (const k of counts) add(plans.find((p) => p.stops.length === k));
+  for (const c of ran) add(plans.find((p) => p.start === c));
+  for (const p of plans) if (pick.length < 7) add(p);
+  pick.sort((a, b) => a.delta - b.delta);
+  for (const p of pick) { p.margin = marginOf(p.sets); p.thin = thinOf(p.sets); }
+
+  // ---------- the verdict ----------
+  const s0 = (v) => `${Math.abs(v).toFixed(0)} s`, sameTyres = (p) => [...p.seq].sort().join() === mine.map((r) => r.compound).sort().join(); // in any order: the model sees no difference
+  const say = (p) => `${title(p.start, p.stops)}${p.stops.length ? ` (lap ${p.stops.map((x) => x.lap).join(' and ')})` : ''}`;
+  const lucky = (p) => [...new Set(p.stops.filter((x) => x.under).map((x) => wordOf[x.under]))].join(' and ');
+  const sc = zones.some((z) => z.kind === 'sc' && z.from < to1 && z.to > from1), mix = Object.keys(ends).some((n) => carAt(n).sets.some((r) => WET.includes(r.compound)));
+  const repair = lanes.filter((e) => e.n === driver && e.lap <= N && e.dur > usual + REPAIR).sort((a, b) => b.dur - a.dur)[0];
+  // What keeps the model from judging at all, whatever the numbers say.
+  const cant = repair ? `${repair.dur >= 120 ? `${Math.round(repair.dur / 60)} minutes` : `${Math.round(repair.dur)} s`} in the pits on lap ${repair.lap} decided this race, not the tyres`
+    : left == null ? 'the time this driver took isn\'t known, so the model can\'t be checked against it' : sc ? 'there was a safety car, which closes the gaps up: time gained before it was lost again' : mix ? 'part of the field was on wet-weather tyres, so the laps say little about these' : null;
+  const ahead = (p) => !cant && p.delta <= -p.margin, sure = (p) => ahead(p) && !p.thin && !p.seq.some((c) => compounds[c].source === 'assumed');
+  // The surest of the quicker ones, not the one with the biggest number.
+  const win = pick.filter(sure).sort((a, b) => a.delta / a.margin - b.delta / b.margin)[0], first = pick[0];
+  let verdict;
+  if (!first) verdict = { level: 'close', text: 'There is no other plan to hold it against.' };
+  else if (cant) verdict = { level: 'close', text: `Can't be told: ${cant}.` };
+  else if (win) {
+    verdict = { level: 'quicker', text: `${say(win)} comes out about ${s0(win.delta)} quicker (give or take ${s0(win.margin)}), in clear air.${lucky(win) ? ` It counts on a cheap stop under ${lucky(win)}, which nobody could know beforehand.${quiet && quiet !== win ? ` Without one the best is ${say(quiet)}, ${quiet.delta < 0 ? `${s0(quiet.delta)} quicker` : `${s0(quiet.delta)} slower`}${Math.abs(quiet.delta) < quiet.margin ? ': too close to call' : ''}.` : ''}` : ''}` };
+  } else {
+    const rest = plans.filter((p) => !sameTyres(p)).slice(0, 1).map((p) => ((p.margin ??= marginOf(p.sets)), p))[0];
+    if (rest && rest.delta >= rest.margin && first.delta > -TOSS_UP) verdict = { level: 'best', text: `Nothing else that was possible comes out quicker. The next best with other tyres, ${say(rest)}, is about ${s0(rest.delta)} slower (give or take ${s0(rest.margin)}).` };
+    else {
+      const why = first.seq.some((c) => compounds[c].source === 'assumed') ? `too little was seen of the ${first.seq.filter((c) => compounds[c].source === 'assumed').map((c) => c.toLowerCase())[0]} tyre` : ahead(first) && first.thin ? 'it drives tyres to an age that too few cars did' : `the model can be off by ${s0(first.margin)}`;
+      verdict = { level: 'close', text: `Too close to call. The quickest plan, ${say(first)}, comes out ${first.delta < -0.5 ? `${s0(first.delta)} quicker` : first.delta > 0.5 ? `${s0(first.delta)} slower` : 'level'}${lucky(first) ? ` with a cheap stop under ${lucky(first)}` : ''}, but ${why}.${ahead(first) && first.thin ? ` ${first.thin}` : ''}` };
+    }
+  }
+
+  // ---------- how far to trust it ----------
+  const errors = clean.map(Math.abs), typical = median(errors), inIt = [...new Set([...mine.map((r) => r.compound), ...(first?.seq || [])])];
+  const known = inIt.reduce((a, c) => a + compounds[c].learnt, 0) / inIt.length, perLap = totalError == null ? null : Math.abs(left) / N;
+  let score = 20 * Math.min(1, clean.length / 25) + 35 * known + 25 * Math.min(1, Math.max(0, (0.8 - typical) / 0.6)) + (/^worked out|^set/.test(green.source) ? 10 : 5) + (perLap == null ? 0 : 10 * Math.max(0, 1 - perLap / 0.5));
+  const reasons = [`${clean.length} clean laps, typically ${typical.toFixed(2)} s off the model`, `The laps of the field settle ${Math.round(known * 100)}% of what isn't known about these tyres beforehand`, `A stop: ${green.secs} s, ${green.source}`];
+  if (totalError != null) reasons.push(`The model makes the race that was driven ${s0(totalError)} ${totalError < 0 ? 'quicker' : 'slower'} than it was`);
+  if (unknown) reasons.push(`${unknown} ${unknown === 1 ? 'lap has' : 'laps have'} nothing to go by`);
+  if (repair) { score = Math.min(score, 44); reasons.push('A long repair isn\'t in the model'); }
+  if (sc) { score = Math.min(score, 44); reasons.push('A safety car closed the gaps up, so time gained before it says little'); }
+  if (mix) { score = Math.min(score, 44); reasons.push('Part of the field was on wet-weather tyres'); }
+  if (extra.length && left != null) reasons.push(`Without what can be put a number on (${extra.map((x) => `lap ${x.lap}: ${s0(x.secs)} ${x.what}`).join(', ')}) it is ${s0(left)} off`);
+  const inWin = new Set((win || first)?.seq || []), signed = (v) => `${Math.abs(v).toFixed(3)} s a lap ${v > 0 ? 'more' : 'less'}`;
+  for (const w of ownWear.list) if (w.clear) { score = Math.min(score, 64); reasons.push(`On ${w.compound.toLowerCase()} tyres this driver lost ${signed(w.diff)} than the field did, over ${w.laps} clean laps; the margins are wider for it`); }
+  const unbacked = [...inWin].filter((c) => !ownWear.list.some((w) => w.compound === c));
+  if (win && unbacked.length) { score = Math.min(score, 74); reasons.push(`This driver had no long stint on ${unbacked.map((c) => c.toLowerCase()).join(' or ')} tyres, so how they wear is taken from other cars`); }
+  if ((win || first)?.thin) { score = Math.min(score, 64); reasons.push((win || first).thin.slice(0, -1)); }
+  if (verdict.level === 'close') score = Math.min(score, 74);
+  score = Math.round(score);
+
+  return {
+    ok: true, reason: null, driver, totalLaps: total, laps: N,
+    driven: { start: mine[0].compound, stops: stopped, label: title(mine[0].compound, stopped), modelled: round(modelled, 1), measured, position: Number(me.Position) || null },
+    plans: pick.map((p) => ({ start: p.start, stops: p.stops, modelled: round(modelled + p.delta, 1), delta: round(p.delta, 1), margin: round(p.margin, 1), hindsight: p.stops.some((x) => x.under), assumed: p.seq.some((c) => compounds[c].source === 'assumed'), thin: p.thin, label: title(p.start, p.stops) })),
+    verdict, fit: { laps: clean.length, medianErrorS: round(typical), totalErrorS: round(totalError, 1), attributed: extra, leftErrorS: round(left, 1), wear: ownWear.list.map((w) => ({ ...w, diff: round(w.diff, 3) })) },
+    model: { compounds: Object.fromEntries(Object.entries(slimOf(compounds)).filter(([c]) => ran.includes(c))), reference: model.reference, base: round(own.base), fuelPerLap: round(fuel, 4), outLap: OUT_LAP, pitLoss: { secs: green.secs, source: green.source, sc: slowLoss.sc.secs, vsc: slowLoss.vsc.secs }, longest },
+    confidence: { level: score >= 75 ? 'high' : score >= 45 ? 'medium' : 'low', score, reasons },
+    inputs: [
+      { label: 'Race time', value: measured == null ? 'not known' : clockOf(measured), kind: 'derived' },
+      ...extra.map((x) => ({ label: `Lap ${x.lap}: ${x.what}`, value: `${x.secs} s, taken out of the race time`, kind: 'estimate' })),
+      { label: 'The same race in the model', value: clockOf(modelled), kind: 'estimate' },
+      { label: 'Clean laps by this driver', value: String(clean.length), kind: 'derived' },
+      { label: 'A stop at racing speed', value: `${green.secs} s (${green.source})`, kind: 'estimate' },
+      ...['sc', 'vsc'].filter((k) => zones.some((z) => z.kind === k)).map((k) => ({ label: `A stop under ${wordOf[k]}`, value: `${slowLoss[k].secs} s (${slowLoss[k].source})`, kind: 'estimate' })),
+      ...ran.map((c) => ({ label: cap(c), value: `${compounds[c].offset >= 0 ? '+' : '−'}${Math.abs(compounds[c].offset).toFixed(2)} s against the ${model.reference.toLowerCase()}, ${compounds[c].deg.toFixed(3)} s more per lap`, kind: 'estimate' })),
+    ],
+    assumptions: [
+      'With hindsight: stops cost what they cost at that moment, safety cars included. Nobody knew that during the race',
+      'Every plan is compared with the model\'s time for the race that was driven, not with the real one',
+      `Every stint at least ${MIN_STINT} laps, and none longer than somebody ran that compound: ${ran.map((c) => `${c.toLowerCase()} ${longest[c]}`).join(', ')}`,
+      sprint ? 'No compulsory stop in a sprint' : 'Two different dry compounds in every plan',
+      'Tyres wear alike on every car, but for what this driver\'s own long stints say',
+      `A tyre counts as known up to the age that ${SEEN_BY} cars drove it to: ${ran.map((c) => `${c.toLowerCase()} ${seen[c].to || 'none'} (${seen[c].laps} clean laps, ${seen[c].cars} ${seen[c].cars === 1 ? 'car' : 'cars'})`).join(', ')}. Beyond that a plan goes by a straight line`,
+      'The first lap and the laps behind a safety car as they were',
+      `About ${sprint ? Math.round(kilos / SPRINT_SHARE) : kilos} kg of fuel at the start, each kilo worth ${KG} s a lap`,
+    ],
+    limitations: REVIEW_LIMITS,
+  };
+}
+// How a car's tyres wore against the model's one slope per compound, from its stints of LONG laps or more:
+// `list` for what it drove, `of(aged)` for what that can do to a plan (compound → ages added up, plan − driven).
+function wearOf(cars, driver, compounds) {
+  const slopes = []; // { n, compound, laps, b: s a lap, v: variance }
+  for (const c of cars.values()) for (const s of c.long || []) {
+    const k = s.pts.length, mx = s.pts.reduce((a, p) => a + p[0], 0) / k, my = s.pts.reduce((a, p) => a + p[1], 0) / k;
+    const xx = s.pts.reduce((a, p) => a + (p[0] - mx) ** 2, 0), b = s.pts.reduce((a, p) => a + (p[0] - mx) * (p[1] - my), 0) / xx;
+    // Laps in a row aren't independent (traffic, an engine turned down): twice the plain variance.
+    slopes.push({ n: c.n, compound: s.compound, laps: k, b, v: 2 * s.pts.reduce((a, p) => a + (p[1] - my - b * (p[0] - mx)) ** 2, 0) / (k - 2) / xx });
+  }
+  // How far a car's wear usually is from the model's (squared): so far that, with the scatter of its laps,
+  // half of the stints are within what half of them should be. Short stints scatter most, and count so.
+  const rest = slopes.filter((s) => s.n !== driver && s.v > 0);
+  let spread = 0.02 ** 2;
+  if (rest.length >= 5) {
+    let lo = 0, hi = 0.3 ** 2;
+    const wide = (x) => median(rest.map((s) => s.b ** 2 / (s.v + x))) > 0.455; // the median of a squared normal deviate
+    if (!wide(0)) hi = 0;
+    for (let i = 0; i < 30 && hi; i++) { const x = (lo + hi) / 2; if (wide(x)) lo = x; else hi = x; }
+    spread = hi;
+  }
+  const pool = (xs) => { if (!xs.length) return null; const w = xs.reduce((a, s) => a + 1 / s.v, 0), diff = xs.reduce((a, s) => a + s.b / s.v, 0) / w, v = 1 / w; return { diff, v, laps: xs.reduce((a, s) => a + s.laps, 0), clear: Math.abs(diff) > 2 * Math.sqrt(v) && Math.abs(diff) > 0.01 }; };
+  const mine = slopes.filter((s) => s.n === driver && s.v > 0), all = pool(mine), by = Object.fromEntries(DRY.map((c) => [c, pool(mine.filter((s) => s.compound === c))]));
+  // What is expected of a tyre: what was seen, less so the less it says; on one not driven, what the others showed.
+  const expect = (c) => { const p = by[c] || all; if (!p) return [0, spread]; const w = spread / (spread + p.v); return [p.clear ? p.diff : p.diff * w, by[c] ? spread * (1 - w) : spread]; };
+  return {
+    list: DRY.filter((c) => by[c]).map((c) => ({ compound: c, laps: by[c].laps, diff: by[c].diff, clear: by[c].clear })),
+    of(aged) {
+      const e = DRY.map((c) => [aged[c] || 0, ...expect(c)]);
+      // Whether a tyre that wasn't driven wore in the same way isn't known: whichever of the two is worse.
+      const off = (which) => Math.abs(DRY.reduce((s, c, i) => (which(c) ? s + e[i][0] * e[i][1] : s), 0));
+      return { bias: Math.max(off(() => true), off((c) => by[c])), variance: Math.max(e.reduce((s, [a, , v]) => s + a * a * v, 0), e.reduce((s, [a, , v]) => s + a * Math.sqrt(v), 0) ** 2) };
+    },
+  };
+}
+const clockOf = (secs) => { const v = Math.round(secs); return `${Math.floor(v / 3600)}:${String(Math.floor(v / 60) % 60).padStart(2, '0')}:${String(v % 60).padStart(2, '0')}`; };

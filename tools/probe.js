@@ -32,7 +32,7 @@ const fileName = (s) => String(s).replace(/[^\w.-]+/g, '_').replace(/^\.+/, '');
 // Every topic name seen in F1's feed or in other projects. Unknown ones cost nothing to ask for.
 const CANDIDATES = [...new Set([
   ...BASE_TOPICS, ...AUTH_TOPICS,
-  'SessionData', 'TopThree', 'RcmSeries', 'TlaRcm', 'WeatherDataSeries', 'AudioStreams', 'ContentStreams',
+  'SessionData', 'TopThree', 'RcmSeries', 'TlaRcm', 'WeatherDataSeries',
   'ArchiveStatus', 'LapSeries', 'DriverRaceInfo', 'ChampionshipPrediction', 'PitStopSeries', 'PitStop',
   'TyreStintSeries', 'CurrentTyres', 'OvertakeSeries', 'DriverTracker', 'DriverScore', 'TimingDataF1',
   'SPFeed', 'StintSeries', 'Position', 'CarData',

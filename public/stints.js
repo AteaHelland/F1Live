@@ -79,21 +79,46 @@ export function neutralTimes(entries) {
 
 // The laps each stint covers; a lap's tyre age is lap + startAge. `laps` is the car's last lap, `pits`
 // the laps it came in on. In a race the counts add up; elsewhere F1 leaves out the lap that begins as
-// the car first leaves its garage, and sometimes another, so the ends are set to where it came in.
+// the car first leaves its garage, and sometimes another, so the ends are looked for.
 export function lapStints(stints, laps, pits, race) {
   const ranges = stintRanges(stints), sets = list(stints);
   const start = (i) => Number(sets[i]?.StartLaps) || 0;
   if (race) return ranges.map((r, i) => ({ ...r, startAge: start(i) - r.from }));
-  const sum = ranges.length ? ranges[ranges.length - 1].to : 0;
-  let at = laps > sum ? 1 : 0;
-  return ranges.map((r, i) => {
-    let end = at + (r.to - r.from);
-    if (i === ranges.length - 1) end = Math.max(end, laps);
-    else if (end === at || !pits?.has(end)) end = [1, 2].map((k) => end + k).find((l) => pits?.has(l)) ?? end;
-    const out = { ...r, from: i ? at : 0, to: end, startAge: start(i) - at };
-    at = end;
-    return out;
-  });
+  if (!ranges.length) return [];
+  const last = ranges.length - 1, sum = ranges[last].to, total = Math.max(laps, sum), first = laps > sum ? 1 : 0;
+  // F1 says which lap was the best of a stint: that one is on it, whatever the counts say.
+  const known = sets.map((s) => { const l = Number(s?.LapNumber); return l > 0 && l <= total ? l : null; });
+  // Where each stint ends, all of them weighed together: by its count of laps (F1 leaves laps out, it doesn't
+  // make them up), at a lap the car came in on, no stop left over, and with its best lap in it.
+  const cost = (i, from, to) => {
+    const more = to - from - (ranges[i].to - ranges[i].from) - (i ? 0 : first), l = known[i];
+    let c = more >= 0 ? more : -4 * more;
+    for (let k = from + 1; k < to; k++) if (pits?.has(k)) c += 2;
+    if (i < last && !pits?.has(to)) c += 1.2;
+    return l != null && (l <= from || l > to) ? c + 100 : c;
+  };
+  let ways = new Map([[0, { c: 0, ends: [] }]]);
+  for (let i = 0; i <= last; i++) {
+    const next = new Map();
+    for (const [from, w] of ways) for (let to = i === last ? total : from; to <= total; to++) {
+      const c = w.c + cost(i, from, to);
+      if (!(next.get(to)?.c <= c)) next.set(to, { c, ends: [...w.ends, to] });
+    }
+    ways = next;
+  }
+  const { ends } = ways.get(total);
+  return ranges.map((r, i) => { const from = i ? ends[i - 1] : 0; return { ...r, from, to: ends[i], startAge: start(i) - (i ? from : first) }; });
+}
+
+// Stints with the ones on the same set put together: a car that came in for a penalty or a repair and
+// left on the tyres it had gets a new stint from F1, though nothing was changed.
+export function setsOf(ranges) {
+  const out = [];
+  for (const r of ranges) {
+    const p = out[out.length - 1];
+    if (p && r.compound === p.compound && r.startAge > 0 && r.startAge === p.startAge + p.to - p.from) p.to = r.to; else out.push({ ...r });
+  }
+  return out;
 }
 
 // Laps each driver came in at the end of: car → Set of laps.

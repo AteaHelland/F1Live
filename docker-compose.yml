@@ -22,6 +22,8 @@ services:
       - F1LIVE_SECRET=${F1LIVE_SECRET:-}
       # Public names the page is reached at, separated by commas (also in .env).
       - ALLOWED_HOSTS=${ALLOWED_HOSTS:-}
+      # 1: visitors come through a reverse proxy, which says who they are. 0: they reach this port directly.
+      - TRUST_PROXY=${TRUST_PROXY:-1}
       # Recording for replay: weekends that keep their recordings (0 = keep all), RECORD=0 = off.
       - RECORD_WEEKENDS=3
       # Alerts (all optional, in .env): a Discord channel's webhook address, and who a push service can

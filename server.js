@@ -1,4 +1,4 @@
-// f1.home.arpa — next race weekend + live timing for the homelab.
+// F1 dashboard: next race weekend, live timing, replays, comparison and strategy. The server.
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import fss from 'node:fs';
@@ -22,7 +22,9 @@ import { Recorder, Player } from './lib/recorder.js';
 import { ArchiveClient, Importer, STATIC_URL } from './lib/f1archive.js';
 import { summarize } from './lib/summary.js';
 import { teammates } from './lib/teammates.js';
-import { HEADERS, StreamLimit, hostCheck, sameSite } from './lib/guard.js';
+import { causeOf, plain, seldom } from './lib/errors.js';
+import { Budget, HEADERS, Secret, StreamLimit, hostCheck, sameSite, siteOf, tooMany } from './lib/guard.js';
+import { complaints, number, onOff } from './lib/settings.js';
 import { Beta, readBody } from './lib/api.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -38,11 +40,13 @@ const versioned = (text) => text
   .replace(/(src|href)="(app\.js|style\.css)"/g, `$1="$2?v=${BUILD}"`)
   .replace(/from '\.\/([\w-]+\.js)'/g, `from './$1?v=${BUILD}'`)
   .replaceAll('__F1LIVE_BUILD__', BUILD);
-const PORT = Number(process.env.PORT || 3000);
+const PORT = number('PORT', 3000, { max: 65535 });
 const DATA = process.env.DATA_DIR || path.join(ROOT, 'data');
 const DEMO = process.env.DEMO === '1';
 const LIVE_ALWAYS = process.env.LIVE_ALWAYS === '1';
-const BUFFER_MS = Number(process.env.BUFFER_SECONDS || 150) * 1000;
+const BUFFER_MS = number('BUFFER_SECONDS', 150, { max: 3600 }) * 1000;
+// Behind a reverse proxy (1) the address it forwards tells visitors apart; without one (0) that could be made up.
+const TRUST_PROXY = onOff('TRUST_PROXY', true);
 const LIVETIMING_URL = process.env.LIVETIMING_URL || 'https://livetiming.formula1.com/signalrcore';
 const LIVETIMING_STATIC_URL = process.env.LIVETIMING_STATIC_URL || STATIC_URL;
 const JOLPICA_URL = process.env.JOLPICA_URL || 'https://api.jolpi.ca/ergast/f1';
@@ -54,13 +58,8 @@ const log = (...a) => console.log(new Date().toISOString(), ...a);
 const TOKEN_FILE = path.join(DATA, 'f1tv-token.txt');
 // Optional shared secret: when set, changing or removing the token needs the X-F1Live-Secret header.
 const SECRET = (process.env.F1LIVE_SECRET || '').trim();
-function authorized(req) {
-  if (!SECRET) return true;
-  const given = String(req.headers['x-f1live-secret'] || '');
-  const a = crypto.createHash('sha256').update(given).digest();
-  const b = crypto.createHash('sha256').update(SECRET).digest();
-  return crypto.timingSafeEqual(a, b);
-}
+const secret = new Secret(SECRET, { trustProxy: TRUST_PROXY, log });
+const authorized = (req) => secret.ok(req); // throws a 429 after too many wrong ones
 let token = extractToken(process.env.F1TV_TOKEN);
 try { token = extractToken(await fs.readFile(TOKEN_FILE, 'utf8')) || token; } catch {}
 const META_FILE = path.join(DATA, 'f1tv-token-meta.json');
@@ -85,7 +84,7 @@ async function saveToken(t, source) {
 
 // Renew the token from the F1 session inside it, a day before it runs out (see lib/renew.js).
 // F1TV_RENEW=0 turns this off.
-const renewer = DEMO || process.env.F1TV_RENEW === '0' ? null : new Renewer({
+const renewer = DEMO || !onOff('F1TV_RENEW', true) ? null : new Renewer({
   getToken: () => token,
   saveToken: (t) => saveToken(t, 'renewed'),
   log,
@@ -215,10 +214,10 @@ const archive = new Archive({ dataDir: DATA, getRaces: () => schedule.races });
 // Recording for replay: RECORD=0 turns it off; RECORD_WEEKENDS is how many weekends keep their
 // recordings (0 = all). Older sessions keep their folder, just without the recording.
 // RECORD_LEAD is how many minutes before the scheduled start recording (and a replay) begins.
-const RECORD_LEAD = Math.max(0, Number(process.env.RECORD_LEAD ?? 3) || 0);
-const recorder = DEMO || process.env.RECORD === '0' ? null : new Recorder({
+const RECORD_LEAD = number('RECORD_LEAD', 3, { max: 240 });
+const recorder = DEMO || !onOff('RECORD', true) ? null : new Recorder({
   archive, getRaces: () => schedule.races, log, leadMin: RECORD_LEAD,
-  keepWeekends: Math.max(0, Number(process.env.RECORD_WEEKENDS ?? 3) || 0),
+  keepWeekends: number('RECORD_WEEKENDS', 3),
 });
 const player = new Player({ archive, leadMin: RECORD_LEAD });
 // Comparison, strategy, history, alerts and profiles (lib/api.js).
@@ -251,12 +250,12 @@ setInterval(async () => {
 }, 60000);
 
 // ---------- live timing connection ----------
-const live = DEMO ? new DemoClient() : new LiveTimingClient({ baseUrl: LIVETIMING_URL, getToken: () => token });
+const live = DEMO ? new DemoClient() : new LiveTimingClient({ baseUrl: LIVETIMING_URL, getToken: () => token, log });
 live.on('snapshot', (snap) => { push({ t: Date.now(), kind: 'snap', data: snap }); log('subscribed; topics:', Object.keys(snap).join(', ')); });
 live.on('update', (topic, data) => push({ t: Date.now(), kind: 'u', topic, data }));
 live.on('status', (s) => { broadcast('status', statusView()); if (s.lastError) log('live timing:', s.status, s.lastError); });
 
-const schedule = new Schedule({ dataDir: DATA });
+const schedule = new Schedule({ dataDir: DATA, log });
 let windowOpen = false;
 
 function statusView() {
@@ -294,7 +293,7 @@ if (!DEMO && sessionKey(latest)) {
   const dir = await archiveNow(JSON.stringify(latest), JSON.stringify(history));
   if (dir) log(`last session kept in sessions/${dir.split(path.sep).join('/')}`);
 }
-const jolpica = new Jolpica({ dataDir: DATA, base: JOLPICA_URL });
+const jolpica = new Jolpica({ dataDir: DATA, base: JOLPICA_URL, log });
 await tick();
 setInterval(() => tick().catch((e) => log('schedule check failed:', e.message)), 60000);
 
@@ -307,7 +306,7 @@ async function racesOf(year) {
   const hit = calendars.get(year);
   if (hit && Date.now() - hit.at < 6 * 3600000) return hit.races;
   // Round numbers name the folders, so no calendar means no import rather than a wrong name.
-  const races = await schedule.fetchSeason(year).catch((e) => { throw new Error(`couldn't get the ${year} calendar from Jolpica (${e.message}); try again in a while`); });
+  const races = await schedule.fetchSeason(year).catch((e) => { throw new Error(`couldn't get the ${year} calendar from Jolpica (${plain(e, 'it can\'t be reached')}); try again in a while`); });
   calendars.set(year, { at: Date.now(), races });
   return races;
 }
@@ -430,12 +429,15 @@ function teammatesOf(year) {
 
 // ---------- HTTP ----------
 beta = new Beta({
-  dataDir: DATA, demo: DEMO, log, broadcast, json, authorized, needSecret: Boolean(SECRET), isJson: (req) => isJson(req), archive, jolpica,
+  dataDir: DATA, demo: DEMO, log, broadcast, json, authorized, trustProxy: TRUST_PROXY, needSecret: Boolean(SECRET), isJson: (req) => isJson(req), archive, jolpica,
   getRaces: () => schedule.races, live: () => ({ state: latest, entries: history.entries, key: sessionKey(latest) }),
 });
 await beta.open();
 const hosts = hostCheck(process.env.ALLOWED_HOSTS);
-const streams = new StreamLimit();
+const streams = new StreamLimit({ trustProxy: TRUST_PROXY });
+// Changes that need no secret: each is written to disk and told to every open page. Editing a layout or
+// ticking off sessions is far below this.
+const writes = new Budget({ each: [40, 1], socket: [160, 4], total: [200, 5], trustProxy: TRUST_PROXY });
 // Formula 1 began in 1950, and next year's calendar is the furthest there is.
 const goodYear = (y) => /^\d{4}$/.test(y) && y >= 1950 && y <= new Date().getUTCFullYear() + 1;
 const isJson = (req) => /^application\/json\b/i.test(req.headers['content-type'] || '');
@@ -478,6 +480,14 @@ async function sendPageFile(req, res, file, isVersioned) {
   res.end(body);
 }
 
+// What went wrong, for an answer. What isn't ours to pass on (paths, addresses) goes to the log only.
+const rarely = seldom(log);
+// `what` was asked for goes with it, so each session's own trouble is there, at most once an hour.
+function sayOf(e, what, usual = 'That didn\'t work; the log says why.') {
+  const said = plain(e, usual);
+  if (said !== e.message) rarely(`${what}: ${causeOf(e)}`);
+  return said;
+}
 const server = http.createServer((req, res) => {
   // Whatever goes wrong with one request stays with that request.
   handle(req, res).catch((e) => { log('request error', e); res.destroy(); });
@@ -491,6 +501,10 @@ async function handle(req, res) {
   if (!hosts.ok(req.headers.host)) return json(res, 421, { error: 'This name is not in ALLOWED_HOSTS.' });
   if (!['GET', 'HEAD'].includes(req.method) && !sameSite(req)) return json(res, 403, { error: 'Changes from another website are refused.' });
   try {
+    if (!['GET', 'HEAD'].includes(req.method) && !(SECRET && authorized(req))) {
+      const wait = writes.take(req);
+      if (wait) throw tooMany(wait, 'Too many changes at once.');
+    }
     if (url.pathname === '/healthz') return json(res, 200, { ok: true, live: live.info().status });
     if (url.pathname === '/api/status') return json(res, 200, statusView());
     if (url.pathname === '/api/token/health') { const h = tokenHealth(); return json(res, h.ok ? 200 : 503, h); }
@@ -502,12 +516,12 @@ async function handle(req, res) {
       const span = Math.min(600000, Math.max(10000, Number(url.searchParams.get('span')) || 120000));
       let body;
       try { body = await player.window(url.searchParams.get('id'), t, span, url.searchParams.get('itemsOnly') === '1', url.searchParams.get('marks') === '1'); }
-      catch (e) { return json(res, e.code === 'BUSY' ? 503 : 404, { error: e.code === 'ENOENT' ? 'no recording for this session' : e.message }); }
+      catch (e) { return json(res, e.code === 'BUSY' ? 503 : 404, { error: e.code === 'ENOENT' ? 'no recording for this session' : sayOf(e, `replay of ${url.searchParams.get('id')}`, 'The recording can\'t be read; the log says why.') }); }
       return await sendText(res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, body);
     }
     if (url.pathname === '/api/session') {
       try { return await json(res, 200, await archive.load(url.searchParams.get('id'))); }
-      catch (e) { return json(res, 404, { error: e.code === 'ENOENT' ? 'session not found' : e.message }); }
+      catch (e) { return json(res, 404, { error: e.code === 'ENOENT' ? 'session not found' : sayOf(e, `session ${url.searchParams.get('id')}`, 'This session\'s files can\'t be read; the log says why.') }); }
     }
     if (url.pathname === '/api/import/status') return json(res, 200, importer?.status() || { active: false, finished: [], queued: [] });
     if (url.pathname === '/api/import') {
@@ -516,7 +530,7 @@ async function handle(req, res) {
         const y = url.searchParams.get('year');
         if (y && !(/^\d{4}$/.test(y) && importYear(Number(y)))) return json(res, 400, { error: 'bad year' });
         try { return await json(res, 200, await importView(y ? Number(y) : null)); }
-        catch (e) { return json(res, 502, { error: e.message }); }
+        catch (e) { return json(res, 502, { error: sayOf(e, `sessions to import${y ? ` of ${y}` : ''}`) }); }
       }
       // Fetching a session that isn't here yet adds something and changes nothing, so it's open to
       // everyone who can use the page. Replacing one, or stopping a replacement, needs the secret.
@@ -532,7 +546,7 @@ async function handle(req, res) {
       try {
         if (!trusted && await importer.anySaved(b.year, b.paths)) return json(res, 401, { error: 'Replacing a session that is saved here needs the secret.', needSecret: true });
         await importer.add(b.year, b.paths, { newOnly: !trusted });
-      } catch (e) { return json(res, 502, { error: e.message }); }
+      } catch (e) { return json(res, 502, { error: sayOf(e, `import from ${b.year}`) }); }
       return json(res, 202, importer.status());
     }
     if (url.pathname === '/api/radio') {
@@ -542,7 +556,7 @@ async function handle(req, res) {
     }
     if (url.pathname === '/api/summary') {
       try { return await json(res, 200, await summaryOf(url.searchParams.get('id'))); }
-      catch (e) { return json(res, 404, { error: e.code === 'ENOENT' ? 'session not found' : e.message }); }
+      catch (e) { return json(res, 404, { error: e.code === 'ENOENT' ? 'session not found' : sayOf(e, `session ${url.searchParams.get('id')}`, 'This session\'s files can\'t be read; the log says why.') }); }
     }
     if (url.pathname === '/api/seen' && req.method === 'POST') {
       if (!isJson(req)) return json(res, 415, { error: 'JSON expected' });
@@ -566,18 +580,18 @@ async function handle(req, res) {
       const year = url.searchParams.get('year') || String(new Date().getUTCFullYear());
       if (!goodYear(year)) return json(res, 400, { error: 'bad year' });
       try { return await json(res, 200, await teammatesOf(year)); }
-      catch (e) { return json(res, 502, { error: e.message }); }
+      catch (e) { return json(res, 502, { error: sayOf(e, `teammates of ${year}`) }); }
     }
     if (url.pathname === '/api/standings') {
       if (DEMO) return json(res, 200, demoStandings());
       try { return await json(res, 200, await jolpica.standings()); }
-      catch (e) { return json(res, 502, { error: e.message }); }
+      catch (e) { return json(res, 502, { error: sayOf(e, 'standings') }); }
     }
     if (url.pathname === '/api/season') {
       const year = url.searchParams.get('year') || String(new Date().getUTCFullYear());
       if (!goodYear(year)) return json(res, 400, { error: 'bad year' });
       try { return await json(res, 200, await jolpica.season(year)); }
-      catch (e) { return json(res, 502, { error: e.message }); }
+      catch (e) { return json(res, 502, { error: sayOf(e, `season ${year}`) }); }
     }
     if (url.pathname === '/api/results') {
       const year = url.searchParams.get('year') || '', round = url.searchParams.get('round') || '';
@@ -585,18 +599,16 @@ async function handle(req, res) {
       const kind = url.searchParams.get('kind') || 'race';
       if (!Object.hasOwn(KINDS, kind)) return json(res, 400, { error: 'bad kind' });
       try { return await json(res, 200, await jolpica.results(year, round, kind)); }
-      catch (e) { return json(res, 502, { error: e.message }); }
+      catch (e) { return json(res, 502, { error: sayOf(e, `results of ${year}, round ${round}`) }); }
     }
     if (await beta.handle(req, res, url)) return;
     if (url.pathname === '/calendar.ics') {
       await schedule.refresh();
-      const host = req.headers['x-forwarded-host'] || req.headers.host;
-      const proto = req.headers['x-forwarded-proto'] || (host && !/:\d+$/.test(host) ? 'https' : 'http');
       const body = buildIcs(schedule.races, {
         testing: schedule.testing,
         main: url.searchParams.get('main') === '1',
         alarm: Math.round(Math.min(240, Math.max(0, Number(url.searchParams.get('alarm')) || 0))), // whole minutes
-        url: host ? `${proto}://${host}/` : '',
+        url: siteOf(req, hosts, TRUST_PROXY),
       });
       res.writeHead(200, { 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'no-cache', 'Content-Disposition': 'inline; filename="f1.ics"' });
       return res.end(body);
@@ -608,7 +620,7 @@ async function handle(req, res) {
     }
     if (url.pathname === '/api/circuit') {
       try { return await json(res, 200, await circuit(url.searchParams.get('key') || '', url.searchParams.get('year') || '')); }
-      catch (e) { return json(res, 404, { error: e.message }); }
+      catch (e) { return json(res, 404, { error: sayOf(e, `circuit ${String(url.searchParams.get('key')).slice(0, 20)}`) }); }
     }
     if (url.pathname === '/api/token' && (req.method === 'POST' || req.method === 'DELETE') && !authorized(req)) {
       return json(res, 401, { error: 'Wrong or missing secret.', needSecret: true });
@@ -660,13 +672,17 @@ async function handle(req, res) {
     fss.createReadStream(file).pipe(res);
   } catch (e) {
     if (!e.expose) log('request error', e);
-    if (!res.headersSent) await json(res, e.expose ? e.status : 500, { error: e.message });
+    if (e.extra?.retryAfter && !res.headersSent) res.setHeader('Retry-After', String(e.extra.retryAfter));
+    if (!res.headersSent) await json(res, e.expose ? e.status : 500, { error: e.expose ? e.message : 'Something went wrong here; the log says what.', ...(e.expose ? e.extra : {}) });
   }
 }
 
 server.listen(PORT, () => {
   log(`f1 dashboard on :${PORT}${DEMO ? ' (demo mode)' : ''}; token ${token ? 'present' : 'not set'}; token changes ${SECRET ? 'need the secret' : 'are open (F1LIVE_SECRET not set)'}`);
-  if (!hosts.on) log('ALLOWED_HOSTS is not set: the page answers to any name (see README, Security)');
+  for (const c of complaints()) log(`setting: ${c}`);
+  if (hosts.empty) log('ALLOWED_HOSTS is set, but there is no usable name in it, so the page answers to any name. It should look like f1.example.com, more than one separated by commas (see README, Security)');
+  else if (hosts.bad.length) log(`ALLOWED_HOSTS: ${hosts.bad.length} of its entries ${hosts.bad.length === 1 ? 'isn\'t a name and is' : 'aren\'t names and are'} left out`);
+  else if (!hosts.on) log('ALLOWED_HOSTS is not set: the page answers to any name (see README, Security)');
 });
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, async () => {
