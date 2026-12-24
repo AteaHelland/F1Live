@@ -11,6 +11,8 @@ RUN npm install --omit=dev \
  && rm -rf /root/.npm /var/lib/apt/lists/*
 
 COPY login.mjs ./
+# Readable for the user below, whatever umask the code was checked out with.
+RUN chmod a+r package.json login.mjs
 
 USER node
 CMD ["node", "login.mjs"]

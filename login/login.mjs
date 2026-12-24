@@ -1,4 +1,4 @@
-// F1 TV auto-login for the f1.home.arpa dashboard.
+// F1 TV auto-login for the dashboard.
 // Signs in to formula1.com with a headless browser, reads the subscription token from the
 // login-session cookie, and hands it to the dashboard's /api/token endpoint. Checks every few
 // hours and only signs in again when the token is about to run out.
@@ -11,7 +11,9 @@ const env = (k, d) => process.env[k] ?? d;
 const EMAIL = env('F1_EMAIL');
 const PASSWORD = env('F1_PASSWORD');
 const SECRET = env('F1LIVE_SECRET', '').trim(); // must match the dashboard's F1LIVE_SECRET
-const DASHBOARD_URL = env('DASHBOARD_URL', 'http://192.168.1.250:3080').replace(/\/+$/, '');
+// Where the token goes. No default: a guess would hand it to whatever has that address.
+const DASHBOARD_URL = webAddress(env('DASHBOARD_URL', ''));
+const NO_DASHBOARD = 'DASHBOARD_URL is not set to an http(s) address in .env: nowhere to send the token, so not signing in';
 const LOGIN_URL = env('LOGIN_URL', 'https://account.formula1.com/#/en/login?redirect=https%3A%2F%2Fwww.formula1.com%2Fen&lead_source=web_f1core&ch=COWB');
 const HOME_URL = env('HOME_URL', 'https://www.formula1.com/');
 const CHECK_HOURS = Number(env('CHECK_HOURS', '6'));
@@ -23,6 +25,12 @@ const DATA = env('DATA_DIR', '/data');
 const STATE_FILE = `${DATA}/login-state.json`;
 const PROFILE_DIR = `${DATA}/browser-profile`;
 
+function webAddress(v) {
+  try {
+    const u = new URL(v.trim());
+    return /^https?:$/.test(u.protocol) ? u.href.replace(/\/+$/, '') : null;
+  } catch { return null; }
+}
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -249,6 +257,7 @@ async function sendToDashboard(token) {
 
 async function check(reason) {
   if (running) return;
+  if (!DASHBOARD_URL) { log(`${reason}: ${NO_DASHBOARD}`); return; }
   running = true;
   state.lastAttempt = Date.now();
   let ctx;
@@ -299,11 +308,11 @@ async function check(reason) {
 function statusView() {
   const valid = state.tokenExpires && state.tokenExpires > Date.now();
   return {
-    ok: Boolean(valid) && !state.paused,
+    ok: Boolean(valid) && !state.paused && Boolean(DASHBOARD_URL),
     tokenExpires: state.tokenExpires ? new Date(state.tokenExpires).toISOString() : null,
     hoursLeft: state.tokenExpires ? Math.round(hoursLeft(state.tokenExpires)) : null,
     lastAttempt: state.lastAttempt ? new Date(state.lastAttempt).toISOString() : null,
-    lastResult: EMAIL ? String(state.lastResult).replaceAll(EMAIL, '(your account)') : state.lastResult,
+    lastResult: !DASHBOARD_URL ? NO_DASHBOARD : EMAIL ? String(state.lastResult).replaceAll(EMAIL, '(your account)') : state.lastResult,
     failures: state.failures,
     paused: state.paused,
     running,
@@ -321,6 +330,7 @@ http.createServer(async (req, res) => {
   if (req.url === '/run' && req.method === 'POST') {
     if (!SECRET) return send(403, { error: 'set F1LIVE_SECRET in .env to use this' });
     if (!secretOk(req.headers['x-f1live-secret'])) return send(401, { error: 'wrong or missing secret' });
+    if (!DASHBOARD_URL) return send(503, { error: NO_DASHBOARD });
     if (running) return send(409, { error: 'already running' });
     if (Date.now() - lastManualRun < 5 * 60 * 1000) return send(429, { error: 'wait a few minutes between manual runs' });
     lastManualRun = Date.now();

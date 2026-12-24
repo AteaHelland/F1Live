@@ -6,6 +6,9 @@ See [docs/beta/STATUS.md](docs/beta/STATUS.md) for what has and hasn't been veri
 
 ### Round 2
 
+**If you use the sign-in container (`login/`):** put `DASHBOARD_URL` in `login/.env` before you start
+this version. It has no default any more, and without it the container doesn't sign in.
+
 Added:
 
 - Race review: Strategy looks back on a finished race and holds what was driven against other tyres
@@ -28,6 +31,8 @@ Changed:
 
 Fixed:
 
+- The sign-in container came with somebody's own address as the place to send the F1 TV token to.
+- The sign-in container's files were unreadable to it when checked out with a strict umask.
 - A qualifying lap could be filed under the tyres before it, in Compare and in History's tyre filter.
 - "The log says why" is true now: it names the session and the cause.
 - Calendar events could link to an address that the request made up.

@@ -23,12 +23,13 @@ From the dashboard folder:
 
     cd login
     cp .env.example .env
-    nano .env                          # your F1 TV email and password
+    nano .env                          # your F1 TV email and password, and DASHBOARD_URL
     chmod 600 .env
     mkdir -p data && sudo chown 1000:1000 data
 
-In `docker-compose.yml`, set `DASHBOARD_URL` to the address the container can reach the
-dashboard on, usually `http://<server-ip>:3080`. Then:
+`DASHBOARD_URL` is where the token is sent: the address the container can reach your dashboard
+on, usually `http://<server-ip>:3080` (`localhost` would be the container itself). There is no
+default, and without it the container doesn't sign in; the log and `/status` say so. Then:
 
     sudo docker compose up -d --build
     sudo docker logs -f f1tv-login
@@ -51,19 +52,20 @@ Set these in `docker-compose.yml`:
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `DASHBOARD_URL` | `http://192.168.1.250:3080` | Where to send the token. Change this |
 | `CHECK_HOURS` | `6` | How often to check the token |
 | `RENEW_HOURS` | `36` | Renew when less than this many hours are left |
 | `MAX_FAILURES` | `3` | Failed sign-ins in a row before it only tries once every `RETRY_HOURS` |
 | `RETRY_HOURS` | `24` | How often to try after that |
 | `PORT` | `3081` | Port for `/status` and `/run` |
 
-`F1_EMAIL`, `F1_PASSWORD` and `F1LIVE_SECRET` go in `.env`, which is kept out of git.
+`F1_EMAIL`, `F1_PASSWORD`, `F1LIVE_SECRET` and `DASHBOARD_URL` go in `.env`, which is kept out of git.
 `F1LIVE_SECRET` must match the dashboard's; it's sent with each new token and required for
 `POST /run`.
 
 ## Troubleshooting
 
+- **"DASHBOARD_URL is not set"**: installs from before it moved to `.env` had it in
+  `docker-compose.yml`. Add it to `.env`, then run `sudo docker compose up -d`.
 - **"F1 showed a bot check (captcha)"**: F1 wants proof you're human. Paste a token by hand
   this time, and try `/run` again later.
 - **"F1 rejected the sign-in"**: check the email and password in `.env`, then run
