@@ -7,6 +7,7 @@ import { penaltiesOf } from './racecontrol.js';
 import { createNav } from './nav.js';
 import { createCompare } from './compare-view.js';
 import { createStrategy } from './strategy-view.js';
+import { keepPlace, scrolling, watchPlace } from './place.js';
 import { createProfiles } from './profiles-view.js';
 import { createAlerts } from './alerts-view.js';
 import { createHistory } from './history-view.js';
@@ -4144,9 +4145,14 @@ setInterval(() => loadStandings(), 60000);
 let pressedAt = 0;
 document.addEventListener('pointerdown', () => { pressedAt = Date.now(); }, true);
 for (const ev of ['pointerup', 'pointercancel']) document.addEventListener(ev, () => setTimeout(() => { pressedAt = 0; }, 0), true);
+watchPlace();
 (function frame() {
   requestAnimationFrame(frame); // scheduled first, so the loop can never stop
-  if (dirty && Date.now() - pressedAt > 700) { dirty = false; render(); }
+  if (!dirty || Date.now() - pressedAt <= 700) return;
+  if (page === 'live') { dirty = false; render(); return; }
+  if (scrolling()) return; // it stays due
+  dirty = false;
+  keepPlace($(`page-${page}`), render);
 })();
 
 loadSchedule();

@@ -322,6 +322,8 @@ layout: { wide: Grid, narrow: Grid }, options: { density: "normal"|"compact"|"la
   end with two dry compounds used, unless it has been wet; not in a sprint).
 - `ok: false` with a reason for: not a race or sprint, fewer than 3 clean laps, no lap count, wet or
   intermediate tyres in use, race over.
+- `wait: true` beside such a reason: it will pass by itself (F1 hasn't said yet which tyres went on). The
+  page keeps its last answer for up to three laps, marked with its lap.
 - Traffic, tyre warm-up beyond a fixed out-lap cost, energy management and special tyre rules at
   single events are not modelled. Say so in `limitations`.
 - Confidence comes from counts and residuals only. It is not a probability; never show it as one.

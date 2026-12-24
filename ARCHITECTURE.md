@@ -310,6 +310,7 @@ Runtime imports between the project's own files. Node built-ins are left out.
 | `public/app.js` | `merge`, `tracklimits`, `title`, `charts`, `stints`, `strategy`, `racecontrol`, `nav`, `profiles`, and the views `compare-view`, `strategy-view`, `history-view`, `alerts-view`, `profiles-view` |
 | `public/compare-view.js` | `merge`, `tracklimits`, `stints`, `charts` |
 | `public/strategy-view.js` | `merge`, `strategy`, `stints`, `charts` |
+| `public/place.js` | none; keeps the reader's place while a view redraws |
 | `public/history-view.js` | `charts` |
 | `public/alerts-view.js` | `notify-rules`, `charts` |
 | `public/profiles-view.js` | `profiles` |

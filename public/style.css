@@ -961,7 +961,7 @@ body.drag-on, body.drag-on * { cursor: grabbing !important; user-select: none; -
 /* only the view that's picked is on the page */
 body:not([data-page="live"]) :is(main.grid, #home, #sessionNote, #layoutBar) { display: none !important; }
 body:not([data-page="live"]) #layoutBtn { display: none; }
-.page { padding: 16px max(16px, env(safe-area-inset-left)) 24px; }
+.page { padding: 16px max(16px, env(safe-area-inset-left)) 24px; overflow-anchor: none; } /* place.js keeps the place */
 .page[hidden] { display: none; }
 .replay-bar { margin-top: 12px; }
 .replay-bar:not([hidden]) ~ .page { padding-top: 0; }

@@ -358,7 +358,7 @@ export function analyse({ state, history, driver, atLap = null, pitLossManual = 
   model.now = median([...model.effect].sort((a, b) => a[0] - b[0]).slice(-8).map(([, v]) => v)) || 0;
   const own = carOf(driver, me, state, stints, model, fuel, sprint);
   if (own.clean < 3) return empty(driver, 'Needs three clean laps of this driver first.', at);
-  if (!compounds[own.compound]) return empty(driver, 'F1 hasn\'t sent which tyres this driver is on.', at);
+  if (!compounds[own.compound]) return empty(driver, 'F1 hasn\'t sent which tyres this driver is on.', { ...at, wait: true });
 
   // ---------- pit loss ----------
   const loss = pitLossManual ? pitLossFor(state, pitLossManual) : measuredLoss(stints, entries, slowed) || pitLossFor(state);

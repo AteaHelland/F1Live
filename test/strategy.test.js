@@ -296,3 +296,15 @@ test('real races: what was left at 60% distance, and where cars finished', { ski
     assert.ok(places.reduce((a, b) => a + b, 0) / places.length < 2, `${s.id}: places ${places}`);
   }
 });
+
+test('after a stop, before F1 says which tyres went on: nothing to say yet, and marked as passing', () => {
+  const { state, history } = makeRace({ cars: field(), model, noise: noiseOf(0.2) });
+  const n = Object.keys(state.TimingData.Lines)[0];
+  assert.equal(analyse({ state, history, driver: n }).ok, true);
+  state.TimingAppData.Lines[n].Stints.push({ Compound: 'UNKNOWN', New: 'false', TotalLaps: 0, StartLaps: 0 });
+  const r = analyse({ state, history, driver: n });
+  assert.equal(r.ok, false);
+  assert.equal(r.wait, true);
+  state.TimingData.Lines[n].Retired = true; // this one doesn't pass
+  assert.equal(analyse({ state, history, driver: n }).wait, undefined);
+});

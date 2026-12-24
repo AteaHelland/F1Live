@@ -15,7 +15,7 @@ let serial = 0;
 
 export function createStrategy(ctx, root, { card = false } = {}) {
   const { esc } = ctx, id = `st${++serial}`;
-  let result = null, key = '', at = 0, checked = 0, pick = ctx.store.get('stratDriver', '');
+  let result = null, good = null, first = null, key = '', at = 0, checked = 0, pick = ctx.store.get('stratDriver', '');
   const box = card ? '' : 'card';
 
   root.classList.add('sv-root');
@@ -41,7 +41,10 @@ export function createStrategy(ctx, root, { card = false } = {}) {
     if (n && ctx.state.TimingData?.Lines?.[n]) return n;
     const f = ctx.favNum();
     if (f && ctx.state.TimingData?.Lines?.[f]) return f;
-    return ctx.runningOrder()[0]?.[0] || null;
+    // Whoever leads at first, and then the same one: the page mustn't change drivers by itself.
+    const k = ctx.sessionKey();
+    if (first?.k !== k || !ctx.state.TimingData?.Lines?.[first.n]) { const n = ctx.runningOrder()[0]?.[0]; first = n ? { k, n } : null; }
+    return first?.n || null;
   }
   // Work it out again only when a lap, a stop, the track or a setting changed, a few seconds apart.
   function compute() {
@@ -58,14 +61,15 @@ export function createStrategy(ctx, root, { card = false } = {}) {
     if (result && result.quick === quick && now - at < EVERY) { setTimeout(ctx.touch, EVERY - (now - at) + 20); return; }
     key = k; at = now;
     result = { quick, n, r: n ? analyse({ state: ctx.state, history: h, driver: n, pitLossManual: ctx.pitLossManual(), race: ctx.isRace() }) : null };
+    if (result.r?.ok) good = result;
   }
 
   const tag = (kind) => `<span class="kind k-${kind}">${kind}</span>`;
   const tyre = (c) => ctx.tyreChip(c);
 
-  function head(n, r) {
+  function head(n, r, waiting) {
     const order = ctx.runningOrder();
-    const live = ctx.replay ? 'at the replay\'s position' : ctx.delay ? `${ctx.fmtDelay(ctx.delay)} behind live, like the rest of the page` : 'as it runs';
+    const live = waiting ? `as of lap ${r.lap}: F1 hasn't said yet which tyres are on now` : ctx.replay ? 'at the replay\'s position' : ctx.delay ? `${ctx.fmtDelay(ctx.delay)} behind live, like the rest of the page` : 'as it runs';
     patch(q('sv-head'), `${n}|${order.map(([x]) => x)}|${live}|${ctx.sessionKey()}`, () => `
       <select class="sel sv-pick" data-sv-driver aria-label="Driver for the strategy">${order.map(([x, l]) => `<option value="${esc(ctx.tlaOf(x))}"${x === n ? ' selected' : ''}>P${esc(l.Position || '–')} ${esc(ctx.tlaOf(x))}${ctx.tlaOf(x) === ctx.fav ? ' ★' : ''}</option>`).join('')}</select>
       <span class="sv-who"><span class="bar" style="background:${ctx.colorOf(n)}"></span><b>${esc(ctx.drivers()[n]?.FullName || ctx.tlaOf(n))}</b><span class="muted">${esc(live)}</span></span>`);
@@ -186,10 +190,15 @@ export function createStrategy(ctx, root, { card = false } = {}) {
       return;
     }
     compute();
-    const { n, r } = result;
+    const { n } = result;
+    let { r } = result;
     if (!r) { frame.className = `${base} is-none`; patch(q('sv-none'), 'wait', '<div class="empty">Waiting for the timing data…</div>'); return; }
+    // After a stop F1 can take a minute to say which tyres went on. Until then the last answer stays, and
+    // says so: taking the whole page away and bringing it back would throw the reader to the top.
+    const waiting = !r.ok && r.wait && good?.quick === result.quick && r.lap - good.r.lap <= 3;
+    if (waiting) r = good.r;
     frame.className = `${base}${r.ok ? '' : ' is-off'}`;
-    head(n, r);
+    head(n, r, waiting);
     patch(q('sv-none'), r.ok ? 'ok' : r.reason, r.ok ? '' : `<div class="empty"><b>${esc(r.reason)}</b><br>${/out of/.test(r.reason) ? 'Pick another driver above.' : /over/.test(r.reason) ? 'In a replay, move back to a point during the race.' : 'It needs a race or sprint in the dry, and a few clean laps: usually from lap 4 or 5.'}</div>`);
     basis(r);
     if (!r.ok) return;
