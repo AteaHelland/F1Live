@@ -14,6 +14,10 @@ dashboard as before.
 
 F1 never sends fuel load, tyre temperature or wear, steering angle or distance.
 
+The views also say where data is from: **live** (the session that is on), **replay** (a recording,
+up to the point being played), **recorded** (a session that is over, as saved here), **historical**
+(earlier sessions: saved here, or results from Jolpica) or **demo** (made up).
+
 Spoiler-free and the broadcast delay work in the new views as in Live: an unwatched session stays
 covered, and the session on screen only shows what the page has reached. Notifications and Discord
 messages are sent by the server, which knows nothing about spoiler-free.
@@ -76,13 +80,44 @@ It gives no answer, and says why, in practice and qualifying, when wet or interm
 with fewer than 3 clean laps by the driver, without a lap count, near or after the finish, and for a
 driver who is out.
 
+While F1 hasn't yet said which tyres went on at a stop, the last answer stays (for up to three laps)
+and says which lap it is from. The same happens at the flag while the driver is still on the way to
+it.
+
+### Race review
+
+Once the race or sprint on screen is over, Strategy looks back instead. On a saved race in History,
+**Race review** goes straight there. A race you haven't watched stays covered.
+
+- **What is compared.** What the driver did, against other tyres and stop laps with one or two stops
+  (or as many as were made). Both sides are the model's time for that race, so what the model gets
+  wrong about the driver or the day is wrong in both. The real race time is shown beside it, never
+  compared with a plan. "How well the model fits" says how far apart the two are.
+- **Plus and minus.** Each plan has a ±. A difference inside it says nothing. It covers how well the
+  tyres are known, how much stints differ by themselves, stops that are not shared, the luck of the
+  quickest of many plans, and how far the model is off for this driver.
+- **The verdict** is "There was a quicker one", "The best there was", "Too close to call" or "Can't
+  be told". The last is for a real safety car, part of the field on wet tyres, a long repair or an
+  unknown race time. Few races will give a clear answer.
+- **Hindsight.** A stop is priced as on that lap, so cheaper under a safety car or VSC that really
+  came. Nobody knew that during the race. The plan says so.
+- **Tyres few cars drove that far.** A plan that runs a tyre to an age that fewer than three cars had
+  clean laps at is listed with a warning, and is never called quicker. No plan runs a tyre longer
+  than somebody did.
+- Time in the pit lane without new tyres (a penalty, a repair) and unusually long stops are named and
+  taken out of what the model is off by.
+
+No review for practice or qualifying, a driver who did not finish or used wet or intermediate tyres,
+a race with a red flag (tyres can be changed for free) or with too few clean laps. Traffic, track
+position, which tyre sets were left and what others would have done in answer are not modelled.
+
 ## History
 
 Built from the sessions saved on your server, plus Jolpica for season figures. Import past sessions
 to fill it.
 
-- **Sessions**: search by season, event, driver, team, session type or words. Open one for results,
-  pace (derived), stints, stops, sectors and weather, or replay it. What is missing is said.
+- **Sessions**: search by season, event, driver, team, session type, tyre or words. Open one for
+  results, pace (derived), stints, stops, sectors and weather, or replay it. What is missing is said.
 - **Trends** over a season, per driver or team (all derived): qualifying gap to the fastest lap,
   race pace against the field, time standing still, and tyre wear (how much more than the field a
   driver's laps slowed over long stints; a hint, F1 sends no wear). Rounds you don't have are
@@ -90,6 +125,12 @@ to fill it.
 - **Season**: points, wins, podiums, poles, retirements and averages from Jolpica.
 - **Circuits**: best lap per driver and year at one circuit (measured). Years differ in cars, tyres
   and weather.
+- **Tyre strategies**, under Circuits: what the first ten did in each saved race (or sprint) there,
+  stint by stint, with safety cars, and the most used strategy, number of stops and stint lengths.
+  A stop here is a change of tyres. With one or two years saved it says that this shows what was
+  done, not what usually is.
+- **Tyre filter**: in Sessions, Trends and Circuits. It keeps sessions, laps or stints on that tyre.
+  Pit stop times have none.
 
 ## Alerts
 
@@ -106,6 +147,11 @@ session are on. Choose categories and drivers per device.
 Pit stops and position changes are worked out from the timing and can be late or wrong where the
 timing is. Positions only in races, not on the first lap, around stops or under safety cars. Flags
 for single sectors raise nothing.
+
+## Keeping your place
+
+Compare, Strategy and History redraw when data arrives without moving what you are reading, and
+wait while you are scrolling.
 
 ## Profiles
 

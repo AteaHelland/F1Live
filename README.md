@@ -201,14 +201,14 @@ the server sees. If the container restarts mid-race, the laps it missed stay emp
 ## Beta: new views
 
 The header has four views: **Live** (the dashboard above), **Compare** (laps side by side, with
-speed, throttle and brake), **Strategy** (estimated stops, plans and undercuts) and **History**
-(saved sessions, trends and seasons). There are also alerts in the page, on your phone or in Discord,
+speed, throttle and brake), **Strategy** (estimated stops, plans and undercuts, and a look back at a
+finished race) and **History** (saved sessions, trends, seasons and tyre strategies over the years). There are also alerts in the page, on your phone or in Discord,
 and dashboard profiles such as TV or Race Engineer.
 
 - [Features](docs/FEATURES.md): what each does, and what is measured and what is estimated
 - [Configuration](docs/CONFIGURATION.md) and [deployment](docs/DEPLOYMENT.md)
 - [HTTP API](docs/API.md) and [architecture](ARCHITECTURE.md)
-- [Beta status](BETA.md): what has and hasn't been verified, and [changelog](CHANGELOG.md)
+- [Beta status](docs/beta/STATUS.md), [measurements and limitations](BETA.md) and [changelog](CHANGELOG.md)
 
 ## Requirements
 
@@ -299,6 +299,9 @@ token and the secret on the https address: plain http sends them readable across
 - The page has no sign-in of its own. Don't put it on the internet without one in front, such as
   authentik or Authelia.
 - Other websites can't change anything, load scripts into the page or show it in a frame.
+- Requests that cost work, changes and wrong secrets are limited. That is not a sign-in. Without a
+  reverse proxy, set `TRUST_PROXY=0` in `.env`
+  (see [deployment](docs/DEPLOYMENT.md#proxy-trust)).
 - The container can only write to `data/` and gets at most 3 GB of memory.
 
 ## Configuration

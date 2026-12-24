@@ -1,32 +1,43 @@
 {
   "milestones": [
     {
-      "title": "Beta Foundation",
-      "description": "Shared modules, the new API router, navigation and the test setup that every feature builds on."
+      "title": "Milestone 1: Repository audit and architecture",
+      "formerly": "Beta Foundation",
+      "description": "The audit, the agreed contracts, shared modules, the API router, navigation and the test setup."
     },
     {
-      "title": "Driver Comparison",
+      "title": "Milestone 2: Driver comparison",
+      "formerly": "Driver Comparison",
       "description": "Compare laps and telemetry of 2 to 6 selections from at most two sessions."
     },
     {
-      "title": "Predictive Strategy",
-      "description": "A deterministic strategy engine whose estimates are labelled and explained."
+      "title": "Milestone 3: Predictive strategy",
+      "formerly": "Predictive Strategy",
+      "description": "A deterministic strategy engine whose estimates are labelled and explained, and a look back at a finished race."
     },
     {
-      "title": "Notification Engine",
+      "title": "Milestone 4: Notification engine",
+      "formerly": "Notification Engine",
       "description": "Alerts for session events, in the page, by Web Push and on Discord."
     },
     {
-      "title": "Historical Analytics",
+      "title": "Milestone 5: Historical analytics",
+      "formerly": "Historical Analytics",
       "description": "Search, digests and trends across saved sessions and Jolpica seasons."
     },
     {
-      "title": "Dashboard Profiles",
+      "title": "Milestone 6: Dashboard profiles",
+      "formerly": "Dashboard Profiles",
       "description": "Built-in and custom dashboard layouts shared between devices."
     },
     {
-      "title": "Beta QA and Release",
-      "description": "Cross-feature testing, security review, validation with real data and devices, and release documentation."
+      "title": "Milestone 7: Integration and QA",
+      "formerly": "Beta QA and Release",
+      "description": "Cross-feature tests, security and performance review, limits, and checks with real data and devices."
+    },
+    {
+      "title": "Milestone 8: Beta release",
+      "description": "Documentation, release notes and the decision to release."
     }
   ],
   "labels": [
@@ -75,274 +86,403 @@
     {
       "title": "Move stint and lap analysis into a shared module",
       "state": "done",
-      "milestone": "Beta Foundation",
+      "milestone": "Milestone 1: Repository audit and architecture",
       "labels": [
         "area:backend",
         "type:feature"
       ],
-      "body": "## Description\n\n`cleanStints()` and `PIT_LOSS` live in `public/app.js`. Comparison, strategy and history need the same logic in the browser and on the server. Move the lap filter into a pure shared module and the pit loss table into the strategy module.\n\n## Acceptance criteria\n\n- [ ] `public/stints.js` exports `cleanLaps`, `cleanStints`, `fitTrend` and `parseLap` with no DOM or Node APIs\n- [ ] The pit loss table is in `public/strategy.js`\n- [ ] `app.js` imports both and defines neither\n- [ ] The stint pace and pit window cards show the same values as before for the same session\n\n## Dependencies\n\nNone.\n\n## Relevant files or modules\n\n- `public/stints.js`\n- `public/strategy.js`\n- `public/app.js`\n\n## Testing requirements\n\nUnit tests for lap filtering (lap 1, in and out laps, safety car laps, outliers) and lap time parsing. Compare the cards before and after on a demo race.\n"
+      "body": "## Description\n\n`cleanStints()` and `PIT_LOSS` live in `public/app.js`. Comparison, strategy and history need the same logic in the browser and on the server. Move the lap filter into a pure shared module and the pit loss table into the strategy module.\n\n## Acceptance criteria\n\n- [ ] `public/stints.js` exports `cleanLaps`, `cleanStints`, `fitTrend` and `parseLap` with no DOM or Node APIs\n- [ ] The pit loss table is in `public/strategy.js`\n- [ ] `app.js` imports both and defines neither\n- [ ] The stint pace and pit window cards show the same values as before for the same session\n\n## Responsible\n\nBackend, with frontend for the change in `app.js`.\n\n## Dependencies\n\nNone.\n\n## Relevant files or modules\n\n- `public/stints.js`\n- `public/strategy.js`\n- `public/app.js`\n\n## Testing requirements\n\nUnit tests for lap filtering (lap 1, in and out laps, safety car laps, outliers) and lap time parsing. Compare the cards before and after on a demo race.\n"
     },
     {
       "title": "Add the beta API router and request checks",
       "state": "done",
-      "milestone": "Beta Foundation",
+      "milestone": "Milestone 1: Repository audit and architecture",
       "labels": [
         "area:backend",
         "type:feature"
       ],
-      "body": "## Description\n\nNew routes go in `lib/api.js`, called once from `server.js`. Write routes need the same protection as existing ones, and all errors share one format.\n\n## Acceptance criteria\n\n- [ ] `server.js` hands requests to `beta.handle(req, res, url)`\n- [ ] Errors are `{ \"error\": \"sentence\" }` with a status listed in the contract\n- [ ] Writes without `Content-Type: application/json` get 415\n- [ ] Writes from another site get 403\n- [ ] Existing endpoints answer as before\n\n## Dependencies\n\nNone.\n\n## Relevant files or modules\n\n- `lib/api.js`\n- `server.js`\n- `lib/guard.js`\n\n## Testing requirements\n\nHTTP tests against a running demo server for status codes, content type, origin and body size.\n"
+      "body": "## Description\n\nNew routes go in `lib/api.js`, called once from `server.js`. Write routes need the same protection as existing ones, and all errors share one format.\n\n## Acceptance criteria\n\n- [ ] `server.js` hands requests to `beta.handle(req, res, url)`\n- [ ] Errors are `{ \"error\": \"sentence\" }` with a status listed in the contract\n- [ ] Writes without `Content-Type: application/json` get 415\n- [ ] Writes from another site get 403\n- [ ] Existing endpoints answer as before\n\n## Responsible\n\nBackend.\n\n## Dependencies\n\nNone.\n\n## Relevant files or modules\n\n- `lib/api.js`\n- `server.js`\n- `lib/guard.js`\n\n## Testing requirements\n\nHTTP tests against a running demo server for status codes, content type, origin and body size.\n"
     },
     {
       "title": "Add navigation for Live, Compare, Strategy and History",
       "state": "done",
-      "milestone": "Beta Foundation",
+      "milestone": "Milestone 1: Repository audit and architecture",
       "labels": [
         "area:frontend",
         "type:feature"
       ],
-      "body": "## Description\n\nAdd one row of views on wide screens and a bottom bar on phones. New views are separate modules that get a small context object from `app.js`.\n\n## Acceptance criteria\n\n- [ ] Live, Compare, Strategy and History switch without reloading the page\n- [ ] Hash routes `#/compare`, `#/strategy` and `#/history` work when opened directly\n- [ ] `#s=<id>` still opens a saved session\n- [ ] Phones show the four views as a bottom bar\n- [ ] Header, flag strip, replay bar and front page work in every view\n\n## Dependencies\n\nNone.\n\n## Relevant files or modules\n\n- `public/nav.js`\n- `public/app.js`\n- `public/index.html`\n- `public/style.css`\n\n## Testing requirements\n\nManual check at phone and desktop widths. Test route parsing where it is a pure function.\n"
+      "body": "## Description\n\nAdd one row of views on wide screens and a bottom bar on phones. New views are separate modules that get a small context object from `app.js`.\n\n## Acceptance criteria\n\n- [ ] Live, Compare, Strategy and History switch without reloading the page\n- [ ] Hash routes `#/compare`, `#/strategy` and `#/history` work when opened directly\n- [ ] `#s=<id>` still opens a saved session\n- [ ] Phones show the four views as a bottom bar\n- [ ] Header, flag strip, replay bar and front page work in every view\n\n## Responsible\n\nFrontend.\n\n## Dependencies\n\nNone.\n\n## Relevant files or modules\n\n- `public/nav.js`\n- `public/app.js`\n- `public/index.html`\n- `public/style.css`\n\n## Testing requirements\n\nManual check at phone and desktop widths. Test route parsing where it is a pure function.\n"
     },
     {
       "title": "Set up the automated test suite and helpers",
       "state": "done",
-      "milestone": "Beta Foundation",
+      "milestone": "Milestone 1: Repository audit and architecture",
       "labels": [
         "area:qa",
         "type:test"
       ],
-      "body": "## Description\n\nAdd `npm test` with `node --test`, no dependencies, and helpers that start the server against the fake hub, Jolpica and archive. Cover the existing behaviour the beta builds on.\n\n## Acceptance criteria\n\n- [ ] `npm test` runs without network access\n- [ ] Helpers start a server with a temporary `DATA_DIR` and stop it afterwards\n- [ ] Tests cover state merge, history entries, session saving and replay windows\n- [ ] A failing test gives a non-zero exit code\n\n## Dependencies\n\nNone.\n\n## Relevant files or modules\n\n- `package.json`\n- `test/`\n- `test/helpers/`\n\n## Testing requirements\n\nThe suite itself; run it twice in a row to show it leaves nothing behind.\n"
+      "body": "## Description\n\nAdd `npm test` with `node --test`, no dependencies, and helpers that start the server against the fake hub, Jolpica and archive. Cover the existing behaviour the beta builds on.\n\n## Acceptance criteria\n\n- [ ] `npm test` runs without network access\n- [ ] Helpers start a server with a temporary `DATA_DIR` and stop it afterwards\n- [ ] Tests cover state merge, history entries, session saving and replay windows\n- [ ] A failing test gives a non-zero exit code\n\n## Responsible\n\nQA.\n\n## Dependencies\n\nNone.\n\n## Relevant files or modules\n\n- `package.json`\n- `test/`\n- `test/helpers/`\n\n## Testing requirements\n\nThe suite itself; run it twice in a row to show it leaves nothing behind.\n"
+    },
+    {
+      "title": "Audit the repository and agree the contracts",
+      "state": "done",
+      "milestone": "Milestone 1: Repository audit and architecture",
+      "labels": [
+        "area:docs"
+      ],
+      "body": "## Description\n\nDescribe the existing application, then agree modules, owners, API contracts and integration order before the features are built.\n\n## Acceptance criteria\n\n- [ ] `ARCHITECTURE.md` describes the application, its dependencies, technical debt and likely regressions\n- [ ] `docs/beta/CONTRACTS.md` names an owner for every module and lists the API\n- [ ] The integration order is written down\n\n## Responsible\n\nCoordinator.\n\n## Dependencies\n\nNone.\n\n## Relevant files or modules\n\n- `ARCHITECTURE.md`\n- `docs/beta/CONTRACTS.md`\n\n## Testing requirements\n\nCheck the descriptions against the code.\n"
     },
     {
       "title": "Extract and align lap telemetry from recordings",
       "state": "done",
-      "milestone": "Driver Comparison",
+      "milestone": "Milestone 2: Driver comparison",
       "labels": [
         "area:backend",
         "type:feature"
       ],
-      "body": "## Description\n\nCut laps out of a recording and resample speed, throttle, brake, gear and RPM on equal lap progress. Distance is speed integrated over the lap and is not a measurement.\n\n## Acceptance criteria\n\n- [ ] The lap window is the lap entry time minus the lap time, corrected for the offset between the feed clock and car data time\n- [ ] Gaps over 1.5 s between samples stay `null` and are never interpolated\n- [ ] Delta at progress 1 matches the difference in official lap times within 5 ms\n- [ ] Reading a recording is done one at a time and yields every 1000 lines\n- [ ] Cached results have a size limit\n\n## Dependencies\n\n- Set up the automated test suite and helpers\n\n## Relevant files or modules\n\n- `lib/telemetry.js`\n- `lib/recorder.js`\n\n## Testing requirements\n\nUnit tests with synthetic recordings: clock offset, sample gaps, brake and gear nearest sample, delta at the line.\n"
+      "body": "## Description\n\nCut laps out of a recording and resample speed, throttle, brake, gear and RPM on equal lap progress. Distance is speed integrated over the lap and is not a measurement.\n\n## Acceptance criteria\n\n- [ ] The lap window is the lap entry time minus the lap time, corrected for the offset between the feed clock and car data time\n- [ ] Gaps over 1.5 s between samples stay `null` and are never interpolated\n- [ ] Delta at progress 1 matches the difference in official lap times within 5 ms\n- [ ] Reading a recording is done one at a time and yields every 1000 lines\n- [ ] Cached results have a size limit\n\n## Responsible\n\nBackend.\n\n## Dependencies\n\n- Set up the automated test suite and helpers\n\n## Relevant files or modules\n\n- `lib/telemetry.js`\n- `lib/recorder.js`\n\n## Testing requirements\n\nUnit tests with synthetic recordings: clock offset, sample gaps, brake and gear nearest sample, delta at the line.\n"
     },
     {
       "title": "Add the comparison endpoints",
       "state": "done",
-      "milestone": "Driver Comparison",
+      "milestone": "Milestone 2: Driver comparison",
       "labels": [
         "area:backend",
         "type:feature"
       ],
-      "body": "## Description\n\nAdd `GET /api/compare/laps` and `GET /api/compare/telemetry` as written in the contract.\n\n## Acceptance criteria\n\n- [ ] Responses have the fields listed in the contract\n- [ ] 2 to 6 selections from at most two sessions; anything else gets 400\n- [ ] Different circuits or missing telemetry give `compatible: false` with a note, and lap and sector times are still returned\n- [ ] `points` is limited to 100 to 1000, default 400\n\n## Dependencies\n\n- Extract and align lap telemetry from recordings\n- Add the beta API router and request checks\n- Move stint and lap analysis into a shared module\n\n## Relevant files or modules\n\n- `lib/compare.js`\n- `lib/api.js`\n\n## Testing requirements\n\nHTTP tests with and without recordings, bad selectors, path traversal in ids.\n"
+      "body": "## Description\n\nAdd `GET /api/compare/laps` and `GET /api/compare/telemetry` as written in the contract.\n\n## Acceptance criteria\n\n- [ ] Responses have the fields listed in the contract\n- [ ] 2 to 6 selections from at most two sessions; anything else gets 400\n- [ ] Different circuits or missing telemetry give `compatible: false` with a note, and lap and sector times are still returned\n- [ ] `points` is limited to 100 to 1000, default 400\n\n## Responsible\n\nBackend.\n\n## Dependencies\n\n- Extract and align lap telemetry from recordings\n- Add the beta API router and request checks\n- Move stint and lap analysis into a shared module\n\n## Relevant files or modules\n\n- `lib/compare.js`\n- `lib/api.js`\n\n## Testing requirements\n\nHTTP tests with and without recordings, bad selectors, path traversal in ids.\n"
     },
     {
       "title": "Build the Compare view",
       "state": "done",
-      "milestone": "Driver Comparison",
+      "milestone": "Milestone 2: Driver comparison",
       "labels": [
         "area:frontend",
         "type:feature"
       ],
-      "body": "## Description\n\nA view to pick drivers and laps and compare sectors, traces and delta.\n\n## Acceptance criteria\n\n- [ ] 2 to 6 laps can be selected, from at most two sessions\n- [ ] Missing data is shown as a gap, not a line\n- [ ] Distance is labelled as derived from speed\n- [ ] The server's notes are shown\n- [ ] A shared `#/compare` address restores the selection\n- [ ] On the session on screen, no lap later than the shown moment is offered\n- [ ] Sessions covered by spoiler-free stay covered\n\n## Dependencies\n\n- Add the comparison endpoints\n- Add navigation for Live, Compare, Strategy and History\n\n## Relevant files or modules\n\n- `public/compare-view.js`\n- `public/charts.js`\n- `public/style.css`\n\n## Testing requirements\n\nManual check with a demo recording and a saved session without one, with a delay set and in replay, on phone and desktop.\n"
+      "body": "## Description\n\nA view to pick drivers and laps and compare sectors, traces and delta.\n\n## Acceptance criteria\n\n- [ ] 2 to 6 laps can be selected, from at most two sessions\n- [ ] Missing data is shown as a gap, not a line\n- [ ] Distance is labelled as derived from speed\n- [ ] The server's notes are shown\n- [ ] A shared `#/compare` address restores the selection\n- [ ] On the session on screen, no lap later than the shown moment is offered\n- [ ] Sessions covered by spoiler-free stay covered\n\n## Responsible\n\nFrontend.\n\n## Dependencies\n\n- Add the comparison endpoints\n- Add navigation for Live, Compare, Strategy and History\n\n## Relevant files or modules\n\n- `public/compare-view.js`\n- `public/charts.js`\n- `public/style.css`\n\n## Testing requirements\n\nManual check with a demo recording and a saved session without one, with a delay set and in replay, on phone and desktop.\n"
     },
     {
       "title": "Build the strategy engine",
       "state": "done",
-      "milestone": "Predictive Strategy",
+      "milestone": "Milestone 3: Predictive strategy",
       "labels": [
         "area:backend",
         "type:feature"
       ],
-      "body": "## Description\n\nA pure engine, as in section 6 of the contract: tyre model from clean laps, one and two stop plans, pit window, undercut and safety car gain.\n\n## Acceptance criteria\n\n- [ ] `analyse()` returns the fields listed in the contract\n- [ ] The same input gives the same output\n- [ ] `ok: false` with a reason for each case listed in the contract\n- [ ] Compounds with no laps are marked `assumed` and limit confidence to low\n- [ ] Every input is labelled measured, derived or estimate\n- [ ] Limitations list what is not modelled\n- [ ] No position is given unless at least 80% of running cars have a usable gap and pace\n\n## Dependencies\n\n- Move stint and lap analysis into a shared module\n\n## Relevant files or modules\n\n- `public/strategy.js`\n- `public/stints.js`\n\n## Testing requirements\n\nUnit tests with constructed stints for slopes, plan search, each refusal reason and determinism.\n"
+      "body": "## Description\n\nA pure engine, as in section 6 of the contract: tyre model from clean laps, one and two stop plans, pit window, undercut and safety car gain.\n\n## Acceptance criteria\n\n- [ ] `analyse()` returns the fields listed in the contract\n- [ ] The same input gives the same output\n- [ ] `ok: false` with a reason for each case listed in the contract\n- [ ] Compounds with no laps are marked `assumed` and limit confidence to low\n- [ ] Every input is labelled measured, derived or estimate\n- [ ] Limitations list what is not modelled\n- [ ] No position is given unless at least 80% of running cars have a usable gap and pace\n\n## Responsible\n\nBackend.\n\n## Dependencies\n\n- Move stint and lap analysis into a shared module\n\n## Relevant files or modules\n\n- `public/strategy.js`\n- `public/stints.js`\n\n## Testing requirements\n\nUnit tests with constructed stints for slopes, plan search, each refusal reason and determinism.\n"
     },
     {
       "title": "Add the strategy endpoint",
       "state": "done",
-      "milestone": "Predictive Strategy",
+      "milestone": "Milestone 3: Predictive strategy",
       "labels": [
         "area:backend",
         "type:feature"
       ],
-      "body": "## Description\n\nAdd `GET /api/strategy?id=&driver=&lap=` for tools and tests.\n\n## Acceptance criteria\n\n- [ ] Returns the engine result for a saved session and for `live`\n- [ ] `lap` limits the input to laps up to that lap\n- [ ] Unknown session gives 404, missing driver gives 400\n\n## Dependencies\n\n- Build the strategy engine\n- Add the beta API router and request checks\n\n## Relevant files or modules\n\n- `lib/api.js`\n\n## Testing requirements\n\nHTTP tests comparing the endpoint with a direct engine call.\n"
+      "body": "## Description\n\nAdd `GET /api/strategy?id=&driver=&lap=` for tools and tests.\n\n## Acceptance criteria\n\n- [ ] Returns the engine result for a saved session and for `live`\n- [ ] `lap` limits the input to laps up to that lap\n- [ ] Unknown session gives 404, missing driver gives 400\n\n## Responsible\n\nBackend.\n\n## Dependencies\n\n- Build the strategy engine\n- Add the beta API router and request checks\n\n## Relevant files or modules\n\n- `lib/api.js`\n\n## Testing requirements\n\nHTTP tests comparing the endpoint with a direct engine call.\n"
     },
     {
       "title": "Build the Strategy view",
       "state": "done",
-      "milestone": "Predictive Strategy",
+      "milestone": "Milestone 3: Predictive strategy",
       "labels": [
         "area:frontend",
         "type:feature"
       ],
-      "body": "## Description\n\nShow the engine's result for one driver. The page runs the engine itself so that delay and replay are followed.\n\n## Acceptance criteria\n\n- [ ] Input comes from `state` and `shownHist()` only\n- [ ] Estimates are labelled, and inputs, assumptions, confidence and limitations are visible\n- [ ] Confidence is never shown as a probability\n- [ ] The reason is shown when there is no result\n- [ ] Results change correctly when seeking back in a replay\n\n## Dependencies\n\n- Build the strategy engine\n- Add navigation for Live, Compare, Strategy and History\n\n## Relevant files or modules\n\n- `public/strategy-view.js`\n- `public/app.js`\n\n## Testing requirements\n\nManual check live with a delay and in replay; confirm nothing later than the shown moment is used.\n"
+      "body": "## Description\n\nShow the engine's result for one driver. The page runs the engine itself so that delay and replay are followed.\n\n## Acceptance criteria\n\n- [ ] Input comes from `state` and `shownHist()` only\n- [ ] Estimates are labelled, and inputs, assumptions, confidence and limitations are visible\n- [ ] Confidence is never shown as a probability\n- [ ] The reason is shown when there is no result\n- [ ] Results change correctly when seeking back in a replay\n\n## Responsible\n\nFrontend.\n\n## Dependencies\n\n- Build the strategy engine\n- Add navigation for Live, Compare, Strategy and History\n\n## Relevant files or modules\n\n- `public/strategy-view.js`\n- `public/app.js`\n\n## Testing requirements\n\nManual check live with a delay and in replay; confirm nothing later than the shown moment is used.\n"
+    },
+    {
+      "title": "Add the race review engine and endpoint",
+      "state": "done",
+      "milestone": "Milestone 3: Predictive strategy",
+      "labels": [
+        "area:backend",
+        "type:feature"
+      ],
+      "body": "## Description\n\nCompare the strategy a driver drove with the alternatives once the race is over, as in section 10 of the contract: `review()` in `public/strategy.js` and `GET /api/strategy/review`.\n\n## Acceptance criteria\n\n- [ ] Plans are compared with the modelled time of the driven strategy, never the measured one\n- [ ] The measured time and how far the model is off are given\n- [ ] Stops are priced under the safety cars that came out, and the hindsight is stated\n- [ ] Next to the best plan there is the best one without a stop under a safety car\n- [ ] A difference smaller than the model's error is `close`\n- [ ] `ok: false` with a reason for each case in the contract\n- [ ] The same input gives the same output\n\n## Responsible\n\nBackend.\n\n## Dependencies\n\n- Build the strategy engine\n- Add the strategy endpoint\n\n## Relevant files or modules\n\n- `public/strategy.js`\n- `lib/api.js`\n\n## Testing requirements\n\nUnit tests with constructed races for each refusal and the verdicts; HTTP tests; a run on an imported race.\n"
+    },
+    {
+      "title": "Show the race review in the Strategy view",
+      "state": "done",
+      "milestone": "Milestone 3: Predictive strategy",
+      "labels": [
+        "area:frontend",
+        "type:feature"
+      ],
+      "body": "## Description\n\nWhen the session on screen is over, the Strategy view shows what was driven against the alternatives.\n\n## Acceptance criteria\n\n- [ ] It appears by itself once the session on screen is over, from `state` and `shownHist()`\n- [ ] An unwatched race stays covered\n- [ ] Modelled and measured times are told apart and marked\n- [ ] Assumptions, confidence and limitations are visible\n- [ ] The reason is shown when there is no review\n\n## Responsible\n\nFrontend.\n\n## Dependencies\n\n- Add the race review engine and endpoint\n\n## Relevant files or modules\n\n- `public/strategy-view.js`\n\n## Testing requirements\n\nBrowser test in replay before and after the finish, with spoiler-free on and off.\n"
     },
     {
       "title": "Define alert categories and rules",
       "state": "done",
-      "milestone": "Notification Engine",
+      "milestone": "Milestone 4: Notification engine",
       "labels": [
         "area:backend",
         "type:feature"
       ],
-      "body": "## Description\n\nA pure module with categories, default rules, validation and matching, used by server and page.\n\n## Acceptance criteria\n\n- [ ] All categories in the contract exist\n- [ ] By default only sc, vsc, red and session are on\n- [ ] The driver filter applies only to events about drivers\n- [ ] Invalid rules are rejected with a sentence\n\n## Dependencies\n\n- Set up the automated test suite and helpers\n\n## Relevant files or modules\n\n- `public/notify-rules.js`\n\n## Testing requirements\n\nUnit tests for defaults, validation and matching.\n"
+      "body": "## Description\n\nA pure module with categories, default rules, validation and matching, used by server and page.\n\n## Acceptance criteria\n\n- [ ] All categories in the contract exist\n- [ ] By default only sc, vsc, red and session are on\n- [ ] The driver filter applies only to events about drivers\n- [ ] Invalid rules are rejected with a sentence\n\n## Responsible\n\nBackend.\n\n## Dependencies\n\n- Set up the automated test suite and helpers\n\n## Relevant files or modules\n\n- `public/notify-rules.js`\n\n## Testing requirements\n\nUnit tests for defaults, validation and matching.\n"
     },
     {
       "title": "Detect session events and keep alert history",
       "state": "done",
-      "milestone": "Notification Engine",
+      "milestone": "Milestone 4: Notification engine",
       "labels": [
         "area:backend",
         "type:feature"
       ],
-      "body": "## Description\n\nTurn feed items into events in `push(item)`, keep the last 500 and send them over SSE and `GET /api/alerts`.\n\n## Acceptance criteria\n\n- [ ] The same happening has the same id after a reconnect or restart\n- [ ] A snapshot raises nothing, except new race control messages under 2 minutes old\n- [ ] A track status returning within 10 s is one event\n- [ ] Position changes settle for 10 s and ignore lap 1, stops and neutralised laps\n- [ ] `GET /api/alerts` honours `since` and `limit`\n- [ ] Ids and events survive a restart\n\n## Dependencies\n\n- Define alert categories and rules\n- Add the beta API router and request checks\n\n## Relevant files or modules\n\n- `lib/notify.js`\n- `server.js`\n- `lib/api.js`\n\n## Testing requirements\n\nTests with scripted item sequences for reconnects, flapping and restarts.\n"
+      "body": "## Description\n\nTurn feed items into events in `push(item)`, keep the last 500 and send them over SSE and `GET /api/alerts`.\n\n## Acceptance criteria\n\n- [ ] The same happening has the same id after a reconnect or restart\n- [ ] A snapshot raises nothing, except new race control messages under 2 minutes old\n- [ ] A track status returning within 10 s is one event\n- [ ] Position changes settle for 10 s and ignore lap 1, stops and neutralised laps\n- [ ] `GET /api/alerts` honours `since` and `limit`\n- [ ] Ids and events survive a restart\n\n## Responsible\n\nBackend.\n\n## Dependencies\n\n- Define alert categories and rules\n- Add the beta API router and request checks\n\n## Relevant files or modules\n\n- `lib/notify.js`\n- `server.js`\n- `lib/api.js`\n\n## Testing requirements\n\nTests with scripted item sequences for reconnects, flapping and restarts.\n"
     },
     {
       "title": "Send alerts to Discord",
       "state": "open",
-      "milestone": "Notification Engine",
+      "milestone": "Milestone 4: Notification engine",
       "labels": [
         "area:backend",
         "type:feature"
       ],
-      "body": "## Description\n\nDiscord webhook channel with its own rules and delay, set by environment variable or saved from the page.\n\n## Acceptance criteria\n\n- [ ] Only webhook addresses of the form in the contract are accepted and redirects are not followed\n- [ ] Changing the configuration needs the secret\n- [ ] The webhook address is never returned or logged\n- [ ] At most 25 messages a minute; the rest are folded into one\n- [ ] `retry_after` on 429 is honoured\n- [ ] Messages send no mentions\n- [ ] Off in demo mode and with `ALERTS=0`\n\n## Dependencies\n\n- Detect session events and keep alert history\n\n## Relevant files or modules\n\n- `lib/notify.js`\n- `lib/api.js`\n\n## Testing requirements\n\nTests against a local stub for limits, retry and rejected addresses. No real webhook.\n"
+      "body": "## Description\n\nDiscord webhook channel with its own rules and delay, set by environment variable or saved from the page.\n\n## Acceptance criteria\n\n- [ ] Only webhook addresses of the form in the contract are accepted and redirects are not followed\n- [ ] Changing the configuration needs the secret\n- [ ] The webhook address is never returned or logged\n- [ ] At most 25 messages a minute; the rest are folded into one\n- [ ] `retry_after` on 429 is honoured\n- [ ] Messages send no mentions\n- [ ] Off in demo mode and with `ALERTS=0`\n\n## Responsible\n\nBackend.\n\n## Dependencies\n\n- Detect session events and keep alert history\n\n## Relevant files or modules\n\n- `lib/notify.js`\n- `lib/api.js`\n\n## Testing requirements\n\nTests against a local stub for limits, retry and rejected addresses. No real webhook.\n"
     },
     {
       "title": "Add Web Push sending and subscriptions",
       "state": "open",
-      "milestone": "Notification Engine",
+      "milestone": "Milestone 4: Notification engine",
       "labels": [
         "area:backend",
         "type:feature"
       ],
-      "body": "## Description\n\nWeb Push with VAPID (RFC 8292) and aes128gcm (RFC 8291) using `node:crypto`, and subscription endpoints.\n\n## Acceptance criteria\n\n- [ ] Encryption passes the RFC 8291 test vector\n- [ ] Push endpoints are accepted only on the hosts listed in the contract, over https on the default port\n- [ ] A 404 or 410 removes the subscription\n- [ ] At most 50 subscriptions and 20 messages a minute each\n- [ ] Changing or removing a subscription needs its id and endpoint\n- [ ] Push waits the subscription's delay\n- [ ] Endpoints and keys are never logged or returned\n\n## Dependencies\n\n- Detect session events and keep alert history\n\n## Relevant files or modules\n\n- `lib/webpush.js`\n- `lib/notify.js`\n- `lib/api.js`\n\n## Testing requirements\n\nUnit tests with the RFC vectors and a stub push service.\n"
+      "body": "## Description\n\nWeb Push with VAPID (RFC 8292) and aes128gcm (RFC 8291) using `node:crypto`, and subscription endpoints.\n\n## Acceptance criteria\n\n- [ ] Encryption passes the RFC 8291 test vector\n- [ ] Push endpoints are accepted only on the hosts listed in the contract, over https on the default port\n- [ ] A 404 or 410 removes the subscription\n- [ ] At most 50 subscriptions and 20 messages a minute each\n- [ ] Changing or removing a subscription needs its id and endpoint\n- [ ] Push waits the subscription's delay\n- [ ] Endpoints and keys are never logged or returned\n\n## Responsible\n\nBackend.\n\n## Dependencies\n\n- Detect session events and keep alert history\n\n## Relevant files or modules\n\n- `lib/webpush.js`\n- `lib/notify.js`\n- `lib/api.js`\n\n## Testing requirements\n\nUnit tests with the RFC vectors and a stub push service.\n"
     },
     {
       "title": "Build the alerts view, service worker and install manifest",
       "state": "done",
-      "milestone": "Notification Engine",
+      "milestone": "Milestone 4: Notification engine",
       "labels": [
         "area:frontend",
         "type:feature"
       ],
-      "body": "## Description\n\nBell with unread count, rule settings, push sign-up, and a service worker that only shows notifications.\n\n## Acceptance criteria\n\n- [ ] In-app alerts appear only when `shownNow()` reaches the event time\n- [ ] Rules are saved on the device\n- [ ] The service worker has no fetch handler and no cache\n- [ ] The view explains that iPhone push needs https and the page on the Home Screen\n- [ ] A test notification can be sent\n\n## Dependencies\n\n- Detect session events and keep alert history\n- Add Web Push sending and subscriptions\n- Add navigation for Live, Compare, Strategy and History\n\n## Relevant files or modules\n\n- `public/alerts-view.js`\n- `public/sw.js`\n- `public/manifest.webmanifest`\n- `public/app.js`\n\n## Testing requirements\n\nManual check in a desktop browser over https, with a delay set.\n"
+      "body": "## Description\n\nBell with unread count, rule settings, push sign-up, and a service worker that only shows notifications.\n\n## Acceptance criteria\n\n- [ ] In-app alerts appear only when `shownNow()` reaches the event time\n- [ ] Rules are saved on the device\n- [ ] The service worker has no fetch handler and no cache\n- [ ] The view explains that iPhone push needs https and the page on the Home Screen\n- [ ] A test notification can be sent\n\n## Responsible\n\nFrontend.\n\n## Dependencies\n\n- Detect session events and keep alert history\n- Add Web Push sending and subscriptions\n- Add navigation for Live, Compare, Strategy and History\n\n## Relevant files or modules\n\n- `public/alerts-view.js`\n- `public/sw.js`\n- `public/manifest.webmanifest`\n- `public/app.js`\n\n## Testing requirements\n\nManual check in a desktop browser over https, with a delay set.\n"
     },
     {
       "title": "Build session digests and history search",
       "state": "done",
-      "milestone": "Historical Analytics",
+      "milestone": "Milestone 5: Historical analytics",
       "labels": [
         "area:backend",
         "type:feature"
       ],
-      "body": "## Description\n\nBuild a digest once per saved session, cache it in `DATA_DIR/analytics/`, and search over them.\n\n## Acceptance criteria\n\n- [ ] The digest has the fields in the contract and lists what is missing\n- [ ] It is rebuilt when `savedAt` or the digest version changes\n- [ ] `GET /api/history/search` filters by the listed parameters and returns facets\n- [ ] `GET /api/history/session` returns one digest\n- [ ] Caches have a size limit and a broken session does not fail the search\n\n## Dependencies\n\n- Add the beta API router and request checks\n- Move stint and lap analysis into a shared module\n\n## Relevant files or modules\n\n- `lib/analytics.js`\n- `lib/api.js`\n- `lib/archive.js`\n\n## Testing requirements\n\nTests with sample session folders, including incomplete and damaged ones.\n"
+      "body": "## Description\n\nBuild a digest once per saved session, cache it in `DATA_DIR/analytics/`, and search over them.\n\n## Acceptance criteria\n\n- [ ] The digest has the fields in the contract and lists what is missing\n- [ ] It is rebuilt when `savedAt` or the digest version changes\n- [ ] `GET /api/history/search` filters by the listed parameters and returns facets\n- [ ] `GET /api/history/session` returns one digest\n- [ ] Caches have a size limit and a broken session does not fail the search\n\n## Responsible\n\nBackend.\n\n## Dependencies\n\n- Add the beta API router and request checks\n- Move stint and lap analysis into a shared module\n\n## Relevant files or modules\n\n- `lib/analytics.js`\n- `lib/api.js`\n- `lib/archive.js`\n\n## Testing requirements\n\nTests with sample session folders, including incomplete and damaged ones.\n"
     },
     {
       "title": "Add trend, season and best-lap endpoints",
       "state": "done",
-      "milestone": "Historical Analytics",
+      "milestone": "Milestone 5: Historical analytics",
       "labels": [
         "area:backend",
         "type:feature"
       ],
-      "body": "## Description\n\nAdd `/api/history/trends`, `/api/history/season` and `/api/history/laps`.\n\n## Acceptance criteria\n\n- [ ] Trend values are defined as in the contract and give their unit and direction\n- [ ] Every series states its sample size, and missing rounds are listed with a reason\n- [ ] Season figures come from the existing Jolpica cache and rate limit\n- [ ] A round that cannot be fetched is reported as missing, not counted as zero\n\n## Dependencies\n\n- Build session digests and history search\n\n## Relevant files or modules\n\n- `lib/analytics.js`\n- `lib/jolpica.js`\n- `lib/api.js`\n\n## Testing requirements\n\nTests with the fake Jolpica and sample sessions, including failed rounds.\n"
+      "body": "## Description\n\nAdd `/api/history/trends`, `/api/history/season` and `/api/history/laps`.\n\n## Acceptance criteria\n\n- [ ] Trend values are defined as in the contract and give their unit and direction\n- [ ] Every series states its sample size, and missing rounds are listed with a reason\n- [ ] Season figures come from the existing Jolpica cache and rate limit\n- [ ] A round that cannot be fetched is reported as missing, not counted as zero\n\n## Responsible\n\nBackend.\n\n## Dependencies\n\n- Build session digests and history search\n\n## Relevant files or modules\n\n- `lib/analytics.js`\n- `lib/jolpica.js`\n- `lib/api.js`\n\n## Testing requirements\n\nTests with the fake Jolpica and sample sessions, including failed rounds.\n"
     },
     {
       "title": "Build the History view",
       "state": "done",
-      "milestone": "Historical Analytics",
+      "milestone": "Milestone 5: Historical analytics",
       "labels": [
         "area:frontend",
         "type:feature"
       ],
-      "body": "## Description\n\nSearch saved sessions, open one, and show trend charts and season tables.\n\n## Acceptance criteria\n\n- [ ] Filters are kept in the `#/history` address\n- [ ] Open session uses the existing `#s=<id>`\n- [ ] Charts show units, sample size and missing rounds\n- [ ] Sessions covered by spoiler-free show no results, including in trends\n\n## Dependencies\n\n- Add trend, season and best-lap endpoints\n- Add navigation for Live, Compare, Strategy and History\n\n## Relevant files or modules\n\n- `public/history-view.js`\n- `public/charts.js`\n\n## Testing requirements\n\nManual check with a few saved and imported sessions, with spoiler-free on and off.\n"
+      "body": "## Description\n\nSearch saved sessions, open one, and show trend charts and season tables.\n\n## Acceptance criteria\n\n- [ ] Filters are kept in the `#/history` address\n- [ ] Open session uses the existing `#s=<id>`\n- [ ] Charts show units, sample size and missing rounds\n- [ ] Sessions covered by spoiler-free show no results, including in trends\n\n## Responsible\n\nFrontend.\n\n## Dependencies\n\n- Add trend, season and best-lap endpoints\n- Add navigation for Live, Compare, Strategy and History\n\n## Relevant files or modules\n\n- `public/history-view.js`\n- `public/charts.js`\n\n## Testing requirements\n\nManual check with a few saved and imported sessions, with spoiler-free on and off.\n"
     },
     {
-      "title": "Define profiles and store them with revisions",
+      "title": "Filter history by tyre compound",
       "state": "done",
-      "milestone": "Dashboard Profiles",
+      "milestone": "Milestone 5: Historical analytics",
       "labels": [
         "area:backend",
         "type:feature"
       ],
-      "body": "## Description\n\nBuilt-in profiles, validation and server storage with a revision number.\n\n## Acceptance criteria\n\n- [ ] The five built-in profiles are always listed first\n- [ ] A write with an old revision gets 409 with the current data\n- [ ] Unknown card ids are dropped with a note; wrong types are rejected\n- [ ] At most 50 profiles, and import files at most 64 kB\n- [ ] The file is written aside and renamed\n- [ ] A `profiles` event is sent after a change\n\n## Dependencies\n\n- Add the beta API router and request checks\n\n## Relevant files or modules\n\n- `public/profiles.js`\n- `lib/profilestore.js`\n- `lib/api.js`\n\n## Testing requirements\n\nUnit tests for validation and HTTP tests for revisions and limits.\n"
+      "body": "## Description\n\nAdd `compound` to the history search, trends and best-lap endpoints, as in section 10 of the contract.\n\n## Acceptance criteria\n\n- [ ] Search returns the sessions where the compound was run, by the driver or team asked for if given, and a `compounds` facet\n- [ ] `race` and `tyres` trends use only stints on it, `quali` only laps set on it, `pits` answers 400\n- [ ] Best laps are the best on that compound\n- [ ] Any other value is 400\n\n## Responsible\n\nBackend.\n\n## Dependencies\n\n- Build session digests and history search\n- Add trend, season and best-lap endpoints\n\n## Relevant files or modules\n\n- `lib/analytics.js`\n- `lib/api.js`\n\n## Testing requirements\n\nUnit and HTTP tests for each endpoint.\n"
     },
     {
-      "title": "Build the profile menu, editing, import and export",
+      "title": "Add the tyre compound filter to the History view",
       "state": "done",
-      "milestone": "Dashboard Profiles",
+      "milestone": "Milestone 5: Historical analytics",
       "labels": [
         "area:frontend",
         "type:feature"
       ],
-      "body": "## Description\n\nMenu to pick, create, duplicate, rename, delete, reset, import and export profiles.\n\n## Acceptance criteria\n\n- [ ] No profile is the default, and Standard and Beta view then work as before\n- [ ] The active profile is remembered per device\n- [ ] Wide and narrow layouts are kept separately\n- [ ] A change on one device reaches another without reloading\n- [ ] A 409 is explained and no change is silently lost\n- [ ] Full screen works, with a fallback on iPhone\n\n## Dependencies\n\n- Define profiles and store them with revisions\n- Add navigation for Live, Compare, Strategy and History\n\n## Relevant files or modules\n\n- `public/profiles-view.js`\n- `public/app.js`\n- `public/style.css`\n\n## Testing requirements\n\nManual check with two browsers, and import of a damaged file.\n"
+      "body": "## Description\n\nLet the user filter sessions, trends and circuit laps by tyre compound.\n\n## Acceptance criteria\n\n- [ ] The filter is in every tab where the endpoint takes it and kept in the address\n- [ ] An empty result says why\n\n## Responsible\n\nFrontend.\n\n## Dependencies\n\n- Filter history by tyre compound\n- Build the History view\n\n## Relevant files or modules\n\n- `public/history-view.js`\n\n## Testing requirements\n\nBrowser test at phone and desktop widths.\n"
+    },
+    {
+      "title": "Show tyre strategies at a circuit over the years",
+      "state": "done",
+      "milestone": "Milestone 5: Historical analytics",
+      "labels": [
+        "area:frontend",
+        "type:feature"
+      ],
+      "body": "## Description\n\nShow how the races at one circuit were driven, in every saved year, as in section 10 of the contract: `GET /api/history/strategies` and its part of the Circuits tab.\n\n## Acceptance criteria\n\n- [ ] The first ten of each saved race or sprint are listed with their stints\n- [ ] Tyres F1 left out are listed but not counted\n- [ ] Sessions that can't be used are named with the reason\n- [ ] With one or two years, it says that this is not what usually happens\n\n## Responsible\n\nBackend for the endpoint, frontend for the view.\n\n## Dependencies\n\n- Build session digests and history search\n- Build the History view\n\n## Relevant files or modules\n\n- `lib/analytics.js`\n- `lib/api.js`\n- `public/history-view.js`\n\n## Testing requirements\n\nUnit and HTTP tests; a browser test of the view.\n"
+    },
+    {
+      "title": "Define profiles and store them with revisions",
+      "state": "done",
+      "milestone": "Milestone 6: Dashboard profiles",
+      "labels": [
+        "area:backend",
+        "type:feature"
+      ],
+      "body": "## Description\n\nBuilt-in profiles, validation and server storage with a revision number.\n\n## Acceptance criteria\n\n- [ ] The five built-in profiles are always listed first\n- [ ] A write with an old revision gets 409 with the current data\n- [ ] Unknown card ids are dropped with a note; wrong types are rejected\n- [ ] At most 50 profiles, and import files at most 64 kB\n- [ ] The file is written aside and renamed\n- [ ] A `profiles` event is sent after a change\n\n## Responsible\n\nBackend.\n\n## Dependencies\n\n- Add the beta API router and request checks\n\n## Relevant files or modules\n\n- `public/profiles.js`\n- `lib/profilestore.js`\n- `lib/api.js`\n\n## Testing requirements\n\nUnit tests for validation and HTTP tests for revisions and limits.\n"
+    },
+    {
+      "title": "Build the profile menu, editing, import and export",
+      "state": "done",
+      "milestone": "Milestone 6: Dashboard profiles",
+      "labels": [
+        "area:frontend",
+        "type:feature"
+      ],
+      "body": "## Description\n\nMenu to pick, create, duplicate, rename, delete, reset, import and export profiles.\n\n## Acceptance criteria\n\n- [ ] No profile is the default, and Standard and Beta view then work as before\n- [ ] The active profile is remembered per device\n- [ ] Wide and narrow layouts are kept separately\n- [ ] A change on one device reaches another without reloading\n- [ ] A 409 is explained and no change is silently lost\n- [ ] Full screen works, with a fallback on iPhone\n\n## Responsible\n\nFrontend.\n\n## Dependencies\n\n- Define profiles and store them with revisions\n- Add navigation for Live, Compare, Strategy and History\n\n## Relevant files or modules\n\n- `public/profiles-view.js`\n- `public/app.js`\n- `public/style.css`\n\n## Testing requirements\n\nManual check with two browsers, and import of a damaged file.\n"
     },
     {
       "title": "Test spoiler-free and broadcast delay across the new views",
       "state": "done",
-      "milestone": "Beta QA and Release",
+      "milestone": "Milestone 7: Integration and QA",
       "labels": [
         "area:qa",
         "type:test"
       ],
-      "body": "## Description\n\nBoth are promises of the product. Check that no new view, alert or endpoint use shows a result the page is hiding.\n\n## Acceptance criteria\n\n- [ ] With a delay set, no new view shows data newer than the shown moment\n- [ ] Replay shows nothing later than the replay clock\n- [ ] Unwatched sessions stay covered in Compare, Strategy and History\n- [ ] In-app and push alerts respect their delay\n- [ ] Each defect found is filed as an issue\n\n## Dependencies\n\n- Build the Compare view\n- Build the Strategy view\n- Build the alerts view, service worker and install manifest\n- Build the History view\n- Build the profile menu, editing, import and export\n- Set up the automated test suite and helpers\n\n## Relevant files or modules\n\n- `public/app.js`\n- `public/*-view.js`\n- `lib/notify.js`\n\n## Testing requirements\n\nA written checklist run in demo and replay, plus automated tests for the pure parts.\n"
+      "body": "## Description\n\nBoth are promises of the product. Check that no new view, alert or endpoint use shows a result the page is hiding.\n\n## Acceptance criteria\n\n- [ ] With a delay set, no new view shows data newer than the shown moment\n- [ ] Replay shows nothing later than the replay clock\n- [ ] Unwatched sessions stay covered in Compare, Strategy and History\n- [ ] In-app and push alerts respect their delay\n- [ ] Each defect found is filed as an issue\n\n## Responsible\n\nQA.\n\n## Dependencies\n\n- Build the Compare view\n- Build the Strategy view\n- Build the alerts view, service worker and install manifest\n- Build the History view\n- Build the profile menu, editing, import and export\n- Set up the automated test suite and helpers\n\n## Relevant files or modules\n\n- `public/app.js`\n- `public/*-view.js`\n- `lib/notify.js`\n\n## Testing requirements\n\nA written checklist run in demo and replay, plus automated tests for the pure parts.\n"
     },
     {
       "title": "Review security of the new endpoints and outbound requests",
       "state": "done",
-      "milestone": "Beta QA and Release",
+      "milestone": "Milestone 7: Integration and QA",
       "labels": [
         "area:qa",
         "type:test"
       ],
-      "body": "## Description\n\nReview the new write routes, stored secrets and requests to other hosts.\n\n## Acceptance criteria\n\n- [ ] Every write route checks content type and origin, and the secret where the contract says so\n- [ ] Webhook and push address checks resist other hosts, ports, user info and redirects\n- [ ] No token, secret, webhook address, push endpoint or key appears in logs or responses\n- [ ] Text from feeds and users is escaped in the new views\n- [ ] Request and file sizes are limited\n\n## Dependencies\n\n- Add the comparison endpoints\n- Add the strategy endpoint\n- Send alerts to Discord\n- Add Web Push sending and subscriptions\n- Add trend, season and best-lap endpoints\n- Define profiles and store them with revisions\n\n## Relevant files or modules\n\n- `lib/api.js`\n- `lib/guard.js`\n- `lib/notify.js`\n- `lib/webpush.js`\n\n## Testing requirements\n\nAutomated tests for the rejected cases and a code review.\n"
+      "body": "## Description\n\nReview the new write routes, stored secrets and requests to other hosts.\n\n## Acceptance criteria\n\n- [ ] Every write route checks content type and origin, and the secret where the contract says so\n- [ ] Webhook and push address checks resist other hosts, ports, user info and redirects\n- [ ] No token, secret, webhook address, push endpoint or key appears in logs or responses\n- [ ] Text from feeds and users is escaped in the new views\n- [ ] Request and file sizes are limited\n\n## Responsible\n\nQA.\n\n## Dependencies\n\n- Add the comparison endpoints\n- Add the strategy endpoint\n- Send alerts to Discord\n- Add Web Push sending and subscriptions\n- Add trend, season and best-lap endpoints\n- Define profiles and store them with revisions\n\n## Relevant files or modules\n\n- `lib/api.js`\n- `lib/guard.js`\n- `lib/notify.js`\n- `lib/webpush.js`\n\n## Testing requirements\n\nAutomated tests for the rejected cases and a code review.\n"
     },
     {
       "title": "Check memory and time limits with full race recordings",
       "state": "done",
-      "milestone": "Beta QA and Release",
+      "milestone": "Milestone 7: Integration and QA",
       "labels": [
         "area:qa",
         "type:test"
       ],
-      "body": "## Description\n\nReading a race recording takes seconds and hundreds of MB. Check that the new features stay within the container limit.\n\n## Acceptance criteria\n\n- [ ] Comparing two races while live timing runs stays under the 3 GB limit\n- [ ] The live stream keeps updating while a recording is read\n- [ ] Building digests for a full season does not block requests\n- [ ] Peak memory and times are written down\n\n## Dependencies\n\n- Add the comparison endpoints\n- Build session digests and history search\n\n## Relevant files or modules\n\n- `lib/telemetry.js`\n- `lib/analytics.js`\n- `docker-compose.yml`\n\n## Testing requirements\n\nMeasure in the container with imported race recordings.\n"
+      "body": "## Description\n\nReading a race recording takes seconds and hundreds of MB. Check that the new features stay within the container limit.\n\n## Acceptance criteria\n\n- [ ] Comparing two races while live timing runs stays under the 3 GB limit\n- [ ] The live stream keeps updating while a recording is read\n- [ ] Building digests for a full season does not block requests\n- [ ] Peak memory and times are written down\n\n## Responsible\n\nQA.\n\n## Dependencies\n\n- Add the comparison endpoints\n- Build session digests and history search\n\n## Relevant files or modules\n\n- `lib/telemetry.js`\n- `lib/analytics.js`\n- `docker-compose.yml`\n\n## Testing requirements\n\nMeasure in the container with imported race recordings.\n"
     },
     {
       "title": "Validate with real F1 data",
       "state": "open",
-      "milestone": "Beta QA and Release",
+      "milestone": "Milestone 7: Integration and QA",
       "labels": [
         "area:qa",
         "type:test",
         "needs:real-data"
       ],
-      "body": "## Description\n\nF1 was not reachable from the build machine, so the features were built against a simulator and fakes. Check them with a real live session and imported recordings.\n\n## Acceptance criteria\n\n- [ ] Telemetry traces and lap times of an imported qualifying match the official times\n- [ ] The clock offset gives a delta at the line within 5 ms of the official difference\n- [ ] Strategy behaves sensibly or refuses with a reason through a real race\n- [ ] Alerts during a live session have no duplicates and no floods across a reconnect\n- [ ] Digests of several real weekends have no unexplained missing fields\n- [ ] Findings are recorded, with an issue for each defect\n\n## Dependencies\n\n- Build the Compare view\n- Build the Strategy view\n- Detect session events and keep alert history\n- Build session digests and history search\n\n## Relevant files or modules\n\n- `lib/telemetry.js`\n- `public/strategy.js`\n- `lib/notify.js`\n- `lib/analytics.js`\n\n## Testing requirements\n\nRun during a race weekend and on imported sessions with an F1 TV token.\n"
+      "body": "## Description\n\nF1 was not reachable from the build machine, so the features were built against a simulator and fakes. Check them with a real live session and imported recordings.\n\n## Acceptance criteria\n\n- [ ] Telemetry traces and lap times of an imported qualifying match the official times\n- [ ] The clock offset gives a delta at the line within 5 ms of the official difference\n- [ ] Strategy behaves sensibly or refuses with a reason through a real race\n- [ ] Alerts during a live session have no duplicates and no floods across a reconnect\n- [ ] Digests of several real weekends have no unexplained missing fields\n- [ ] Findings are recorded, with an issue for each defect\n\n## Responsible\n\nThe owner for a real live session (only he has one to watch with his token); QA for imported sessions and for going through the findings.\n\n## Dependencies\n\n- Build the Compare view\n- Build the Strategy view\n- Detect session events and keep alert history\n- Build session digests and history search\n\n## Relevant files or modules\n\n- `lib/telemetry.js`\n- `public/strategy.js`\n- `lib/notify.js`\n- `lib/analytics.js`\n\n## Testing requirements\n\nRun during a race weekend and on imported sessions with an F1 TV token.\n"
     },
     {
       "title": "Validate with real Jolpica data",
       "state": "open",
-      "milestone": "Beta QA and Release",
+      "milestone": "Milestone 7: Integration and QA",
       "labels": [
         "area:qa",
         "type:test",
         "needs:real-data"
       ],
-      "body": "## Description\n\nJolpica was not reachable from the build machine. Check the season figures and calendar matching against the real service.\n\n## Acceptance criteria\n\n- [ ] Season figures for one full season match published standings for points and wins\n- [ ] Sprint points and DNFs are counted as the contract describes\n- [ ] Rate limiting causes no failed requests when a season is loaded from an empty cache\n- [ ] Differences are recorded, with an issue for each defect\n\n## Dependencies\n\n- Add trend, season and best-lap endpoints\n\n## Relevant files or modules\n\n- `lib/analytics.js`\n- `lib/jolpica.js`\n\n## Testing requirements\n\nRun against the real service with an empty data folder.\n"
+      "body": "## Description\n\nJolpica was not reachable from the build machine. Check the season figures and calendar matching against the real service.\n\n## Acceptance criteria\n\n- [ ] Season figures for one full season match published standings for points and wins\n- [ ] Sprint points and DNFs are counted as the contract describes\n- [ ] Rate limiting causes no failed requests when a season is loaded from an empty cache\n- [ ] Differences are recorded, with an issue for each defect\n\n## Responsible\n\nThe owner, who can reach the real service from his server; QA compares the figures.\n\n## Dependencies\n\n- Add trend, season and best-lap endpoints\n\n## Relevant files or modules\n\n- `lib/analytics.js`\n- `lib/jolpica.js`\n\n## Testing requirements\n\nRun against the real service with an empty data folder.\n"
     },
     {
       "title": "Check Web Push on an actual iPhone",
       "state": "open",
-      "milestone": "Beta QA and Release",
+      "milestone": "Milestone 7: Integration and QA",
       "labels": [
         "area:qa",
         "type:test",
         "needs:device"
       ],
-      "body": "## Description\n\niPhone push works only for a page added to the Home Screen and served over https. It cannot be verified with tests alone.\n\n## Acceptance criteria\n\n- [ ] The page can be added to the Home Screen with its icon\n- [ ] Permission can be granted from the installed page\n- [ ] A test notification arrives with the page closed and the phone locked\n- [ ] A real or simulated event arrives after the chosen delay\n- [ ] Tapping a notification opens the page\n- [ ] Turning push off removes the subscription\n- [ ] iOS version and result are recorded\n\n## Dependencies\n\n- Build the alerts view, service worker and install manifest\n- Add Web Push sending and subscriptions\n\n## Relevant files or modules\n\n- `public/sw.js`\n- `public/manifest.webmanifest`\n- `public/alerts-view.js`\n- `lib/webpush.js`\n\n## Testing requirements\n\nManual test on a physical iPhone against an https deployment with a certificate the phone trusts.\n"
+      "body": "## Description\n\niPhone push works only for a page added to the Home Screen and served over https. It cannot be verified with tests alone.\n\n## Acceptance criteria\n\n- [ ] The page can be added to the Home Screen with its icon\n- [ ] Permission can be granted from the installed page\n- [ ] A test notification arrives with the page closed and the phone locked\n- [ ] A real or simulated event arrives after the chosen delay\n- [ ] Tapping a notification opens the page\n- [ ] Turning push off removes the subscription\n- [ ] iOS version and result are recorded\n\n## Responsible\n\nThe owner: it needs his iPhone and his https address.\n\n## Dependencies\n\n- Build the alerts view, service worker and install manifest\n- Add Web Push sending and subscriptions\n\n## Relevant files or modules\n\n- `public/sw.js`\n- `public/manifest.webmanifest`\n- `public/alerts-view.js`\n- `lib/webpush.js`\n\n## Testing requirements\n\nManual test on a physical iPhone against an https deployment with a certificate the phone trusts.\n"
+    },
+    {
+      "title": "Limit the rate of the endpoints that calculate",
+      "state": "done",
+      "milestone": "Milestone 7: Integration and QA",
+      "labels": [
+        "area:backend",
+        "area:frontend",
+        "type:feature"
+      ],
+      "body": "## Description\n\nCompare, strategy and history requests cost processor time. Limit them per visitor and in total, with the numbers in section 10 of the contract.\n\n## Acceptance criteria\n\n- [ ] Over the limit gets 429 with `Retry-After` and a sentence\n- [ ] The page waits and tries once more\n- [ ] Normal use of every view stays under the limit\n- [ ] The list of visitors is bounded\n\n## Responsible\n\nBackend, with frontend for the retry in the page.\n\n## Dependencies\n\n- Add the beta API router and request checks\n\n## Relevant files or modules\n\n- `lib/api.js`\n- `lib/guard.js`\n\n## Testing requirements\n\nUnit tests for the limit and its refill; a browser walk through all views without a 429.\n"
+    },
+    {
+      "title": "Label where data is from in every view",
+      "state": "done",
+      "milestone": "Milestone 7: Integration and QA",
+      "labels": [
+        "area:frontend",
+        "type:feature"
+      ],
+      "body": "## Description\n\nUse one set of labels everywhere: live, replay or recorded, historical for where data is from, and measured, derived, estimate for what a number is.\n\n## Acceptance criteria\n\n- [ ] Every view says where its data is from\n- [ ] Numbers that are not F1's own are marked\n- [ ] The same words and style are used in all views\n\n## Responsible\n\nFrontend.\n\n## Dependencies\n\nNone.\n\n## Relevant files or modules\n\n- `public/app.js`\n- `public/compare-view.js`\n- `public/strategy-view.js`\n- `public/history-view.js`\n\n## Testing requirements\n\nBrowser check of each view live, in replay and on a saved session.\n"
+    },
+    {
+      "title": "Extend the browser tests",
+      "state": "done",
+      "milestone": "Milestone 7: Integration and QA",
+      "labels": [
+        "area:qa",
+        "type:test"
+      ],
+      "body": "## Description\n\nCover what the unit tests can't see in the page.\n\n## Acceptance criteria\n\n- [ ] Choosing drivers and laps\n- [ ] Profile persistence and layout editing\n- [ ] Alert settings\n- [ ] Loading, empty and error states\n- [ ] Phone, tablet and desktop widths\n\n## Responsible\n\nQA.\n\n## Dependencies\n\n- Set up the automated test suite and helpers\n\n## Relevant files or modules\n\n- `test/ui/`\n\n## Testing requirements\n\nThe tests themselves, run against the demo and the stand-ins.\n"
+    },
+    {
+      "title": "Review proxy trust, exposure, history and build files",
+      "state": "done",
+      "milestone": "Milestone 7: Integration and QA",
+      "labels": [
+        "area:qa",
+        "type:test"
+      ],
+      "body": "## Description\n\nFinish the parts of the security review that were only looked at partly, and check that team radio works as before.\n\n## Acceptance criteria\n\n- [ ] Use of forwarded headers is checked and written down\n- [ ] CORS and network exposure are checked\n- [ ] Git history and build files hold no secrets\n- [ ] Docker permissions are checked\n- [ ] Team radio behaves as on the version before the beta\n\n## Responsible\n\nQA.\n\n## Dependencies\n\n- Review security of the new endpoints and outbound requests\n\n## Relevant files or modules\n\n- `lib/guard.js`\n- `Dockerfile`\n- `docker-compose.yml`\n\n## Testing requirements\n\nTests where possible; findings reported to the owner of the code.\n"
+    },
+    {
+      "title": "Check Discord alerts with a real channel",
+      "state": "open",
+      "milestone": "Milestone 7: Integration and QA",
+      "labels": [
+        "area:qa",
+        "type:test",
+        "needs:device"
+      ],
+      "body": "## Description\n\nDiscord was only tested against a stub. Send alerts to a real channel.\n\n## Acceptance criteria\n\n- [ ] A test message arrives\n- [ ] Alerts from a live session or replay of one arrive after the chosen delay, once each\n- [ ] Removing the webhook stops them\n- [ ] The result is recorded\n\n## Responsible\n\nThe owner: it needs his Discord channel.\n\n## Dependencies\n\n- Send alerts to Discord\n\n## Relevant files or modules\n\n- `lib/notify.js`\n- `public/alerts-view.js`\n\n## Testing requirements\n\nManual test with a webhook that stays on the owner's server.\n"
     },
     {
       "title": "Write beta feature documentation and release notes",
       "state": "done",
-      "milestone": "Beta QA and Release",
+      "milestone": "Milestone 8: Beta release",
       "labels": [
         "area:docs"
       ],
-      "body": "## Description\n\nAfter verification, document the features, configuration and endpoints as built, and list what is still open.\n\n## Acceptance criteria\n\n- [ ] `BETA.md` lists features, limits and open real-data and device checks\n- [ ] `README.md` covers the new settings and views\n- [ ] `ARCHITECTURE.md` and `docs/API.md` describe the code as merged, with no planned section left for built parts\n- [ ] No personal details or private host names are included\n\n## Dependencies\n\n- Build the Compare view\n- Build the Strategy view\n- Build the alerts view, service worker and install manifest\n- Build the History view\n- Build the profile menu, editing, import and export\n\n## Relevant files or modules\n\n- `README.md`\n- `BETA.md`\n- `ARCHITECTURE.md`\n- `docs/API.md`\n\n## Testing requirements\n\nCheck each statement and endpoint against the merged code.\n"
+      "body": "## Description\n\nAfter verification, document the features, configuration and endpoints as built, and list what is still open.\n\n## Acceptance criteria\n\n- [ ] `BETA.md` lists features, limits and open real-data and device checks\n- [ ] `README.md` covers the new settings and views\n- [ ] `ARCHITECTURE.md` and `docs/API.md` describe the code as merged, with no planned section left for built parts\n- [ ] No personal details or private host names are included\n\n## Responsible\n\nCoordinator.\n\n## Dependencies\n\n- Build the Compare view\n- Build the Strategy view\n- Build the alerts view, service worker and install manifest\n- Build the History view\n- Build the profile menu, editing, import and export\n\n## Relevant files or modules\n\n- `README.md`\n- `BETA.md`\n- `ARCHITECTURE.md`\n- `docs/API.md`\n\n## Testing requirements\n\nCheck each statement and endpoint against the merged code.\n"
+    },
+    {
+      "title": "Document round 2 and write the final report",
+      "state": "done",
+      "milestone": "Milestone 8: Beta release",
+      "labels": [
+        "area:docs"
+      ],
+      "body": "## Description\n\nAfter integration, document what was added and report as the brief asks, keeping verified results apart from assumptions.\n\n## Acceptance criteria\n\n- [ ] Features, API, configuration and architecture describe the merged code\n- [ ] `STATUS.md` and `BETA.md` say what was verified and how\n- [ ] The final report covers the 15 points of the brief\n\n## Responsible\n\nCoordinator.\n\n## Dependencies\n\n- Add the race review engine and endpoint\n- Show the race review in the Strategy view\n- Filter history by tyre compound\n- Add the tyre compound filter to the History view\n- Limit the rate of the endpoints that calculate\n\n## Relevant files or modules\n\n- `docs/`\n- `BETA.md`\n- `CHANGELOG.md`\n- `README.md`\n\n## Testing requirements\n\nCheck each statement against the merged code.\n"
+    },
+    {
+      "title": "Decide on the beta release",
+      "state": "open",
+      "milestone": "Milestone 8: Beta release",
+      "labels": [
+        "area:docs"
+      ],
+      "body": "## Description\n\nGo through the acceptance criteria of the brief and decide whether the beta can be called ready and merged to `main`.\n\n## Acceptance criteria\n\n- [ ] Each criterion is checked and recorded\n- [ ] QA has completed its independent review\n- [ ] No known critical or high defect is open\n- [ ] The owner has decided\n\n## Responsible\n\nCoordinator prepares; the owner decides.\n\n## Dependencies\n\n- Document round 2 and write the final report\n- Validate with real F1 data\n- Check Web Push on an actual iPhone\n- Validate with real Jolpica data\n- Check Discord alerts with a real channel\n\n## Relevant files or modules\n\n- `BETA.md`\n- `docs/beta/STATUS.md`\n\n## Testing requirements\n\nThe checklist itself.\n"
     }
   ]
 }

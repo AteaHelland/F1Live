@@ -55,6 +55,16 @@ With nginx:
 - Keep the `Host` (or set `X-Forwarded-Host`), or changes from the page are refused with 403.
 - With a public name, set `ALLOWED_HOSTS` and put a sign-in in front: the page has none.
 
+## Proxy trust
+
+`TRUST_PROXY` (in `.env`, default `1`) says who to believe about who is asking, for the
+[limits](API.md#limits). Leave it at `1` when everyone comes through a reverse proxy that adds
+`X-Forwarded-For`, as both examples above do: visitors are then told apart by that address. Set `0`
+when browsers reach port 3080 directly, because anyone can write that header. The compose file
+publishes 3080 on all interfaces, so with a proxy and `1` the port can still be reached past it;
+close it with a firewall, or publish it only on an address that the proxy uses (`ports` in
+`docker-compose.yml`). With `0` behind a proxy, everyone counts as one visitor.
+
 ## Backup
 
 Everything is in `data/`. Stop the container for a clean copy:

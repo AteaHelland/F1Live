@@ -6,6 +6,12 @@ Set these under `environment:` in `docker-compose.yml`, then run `sudo docker co
 (a plain `docker restart` doesn't pick up changes). Put secrets in `.env` next to it
 (`.env.example` lists them); the compose file passes on the ones it names.
 
+On and off settings (`ALERTS`, `RECORD`, `F1TV_RENEW`, `TRUST_PROXY`) take `1`, `true`, `yes`, `on`
+or `0`, `false`, `no`, `off`. `DEMO` and `LIVE_ALWAYS` take only `1`. A number or on/off setting that
+can't be used doesn't stop the server: the default is used and the log says so, in a line starting
+`setting:`. The log also says when `ALLOWED_HOSTS` has entries that are not names; with none that
+is one, the page answers to any name.
+
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `DEMO` | `0` | `1` plays a simulated race instead of connecting to F1 |
@@ -13,6 +19,7 @@ Set these under `environment:` in `docker-compose.yml`, then run `sudo docker co
 | `BUFFER_SECONDS` | `150` | How much recent data the server keeps, which caps the broadcast delay |
 | `F1LIVE_SECRET` | – | Required to change, remove or renew the token, to replace saved sessions with F1's copy, to set up Discord and to send a Discord test; set it in `.env` |
 | `ALLOWED_HOSTS` | – | Public names the page is reached at (see [Security](../README.md#security)); set it in `.env` |
+| `TRUST_PROXY` | `1` | `1` behind a reverse proxy, `0` when browsers reach the port directly. Decides how visitors are told apart for the [limits](API.md#limits); see [DEPLOYMENT.md](DEPLOYMENT.md#proxy-trust) |
 | `F1TV_TOKEN` | – | A token to start with (one saved through settings takes priority) |
 | `F1TV_RENEW` | `1` | `0` turns off renewing the token from the F1 session inside it |
 | `RECORD_WEEKENDS` | `3` | Race weekends whose sessions keep their replay recording (`0` = all) |
@@ -65,8 +72,8 @@ Alerts in the page need nothing. **Notifications** (Web Push) need:
 - The server able to reach the push service of the device's browser (Google, Mozilla, Apple or
   Microsoft) over https.
 - On **iPhone and iPad**: first add the page to the Home Screen (Share, Add to Home Screen), open
-  it from there, then switch notifications on. This has not been tried on a real iPhone yet, see
-  [BETA.md](../BETA.md).
+  it from there, then switch notifications on. This has not been tried on a real
+  iPhone yet, see [beta/STATUS.md](beta/STATUS.md).
 
 Then: the bell, Settings, "Notifications on this device", and **Send a test**. At most 50 devices.
 

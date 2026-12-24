@@ -4,6 +4,9 @@
 # Safe to run again: whatever already exists with the same name or title is not created twice. An
 # existing done issue that is still open is closed, unless it already has the script's comment (then
 # someone opened it again, and it is left alone).
+# A milestone still under its "formerly" name is renamed, not made again. An issue made from an older
+# roadmap (no "Responsible" section) gets that section added to its text and is moved to its milestone;
+# the rest of what it says is kept.
 #
 #   tools/create-roadmap.sh [--dry-run] [owner/repo]
 #
@@ -39,7 +42,8 @@ command -v jq >/dev/null || die "jq is not installed"
 jq -e '
   ([.milestones[].title]) as $m | ([.labels[].name]) as $l |
   ([.issues[].title] | length == (unique | length))
-  and all(.issues[]; (.title | length > 0) and (.body | length > 0)
+  and ($m | length == (unique | length))
+  and all(.issues[]; (.title | length > 0) and (.body | test("## Responsible\n"))
     and (.state == "done" or .state == "open")
     and (.milestone as $x | $m | index($x) != null)
     and all(.labels[]; . as $x | $l | index($x) != null))
@@ -65,13 +69,14 @@ close_issue() {
 
 labels="$(list 'labels?per_page=100' '.[].name')"
 milestones="$(list 'milestones?state=all&per_page=100' '.[] | "\(.number)\t\(.title)"')"
-issues="$(list 'issues?state=all&per_page=100' '.[] | select(.pull_request | not) | "\(.number)\t\(.state)\t\(.state_reason)\t\(.comments)\t\(.title)"')"
+issues="$(list 'issues?state=all&per_page=100' '.[] | select(.pull_request | not) | {number, state, state_reason, comments, title, body, milestone: .milestone.number} | tojson')"
 
 (( dry )) && echo "Dry run: nothing will be changed in $repo."
 
 created=0
 skipped=0
 closed=0
+changed=0
 
 # Labels. GitHub treats label names without regard to case.
 count="$(jq '.labels | length' "$file")"
@@ -99,6 +104,14 @@ for (( i = 0; i < count; i++ )); do
   if [[ -n "${number[$title]:-}" ]]; then
     echo "skip milestone: $title"; skipped=$((skipped + 1)); continue
   fi
+  old="$(jq -r '.formerly // ""' <<<"$body")"
+  body="$(jq -c 'del(.formerly)' <<<"$body")"
+  if [[ -n "$old" && -n "${number[$old]:-}" ]]; then
+    number["$title"]="${number[$old]}"
+    if (( dry )); then echo "would rename milestone: $old -> $title"
+    else send PATCH "milestones/${number[$old]}" "$body" >/dev/null; echo "renamed milestone: $old -> $title"; fi
+    changed=$((changed + 1)); continue
+  fi
   if (( dry )); then
     echo "would create milestone: $title"
     number["$title"]=0
@@ -113,8 +126,8 @@ done
 
 # The existing issues by title.
 declare -A known
-while IFS=$'\t' read -r n state reason comments title; do
-  if [[ -n "$title" ]]; then known["$title"]="$n $state $reason $comments"; fi
+while IFS= read -r line; do
+  if [[ -n "$line" ]]; then known["$(jq -r '.title' <<<"$line")"]="$line"; fi
 done <<<"$issues"
 
 count="$(jq '.issues | length' "$file")"
@@ -123,8 +136,20 @@ for (( i = 0; i < count; i++ )); do
   want="$(jq -r ".issues[$i].state" "$file")"
   if [[ -n "${known[$title]:-}" ]]; then
     echo "skip issue: $title"; skipped=$((skipped + 1))
+    old="${known[$title]}"
+    read -r n state reason comments <<<"$(jq -r '"\(.number) \(.state) \(.state_reason) \(.comments)"' <<<"$old")"
+    if ! jq -e '(.body // "") | test("## Responsible\\s")' <<<"$old" >/dev/null; then
+      milestone="$(jq -r ".issues[$i].milestone" "$file")"
+      if (( dry )); then echo "would update issue: $title [$milestone]"
+      else
+        who="$(jq -r ".issues[$i].body | capture(\"(?<s>## Responsible\\n\\n[^\\n]+)\").s" "$file")"
+        send PATCH "issues/$n" "$(jq -c --arg w "$who" --argjson m "${number[$milestone]}" \
+          '{body: (((.body // "") | sub("\\s+$"; "")) + "\n\n" + $w + "\n"), milestone: $m}' <<<"$old")" >/dev/null
+        echo "updated issue: $title [$milestone]"
+      fi
+      changed=$((changed + 1))
+    fi
     [[ "$want" == done ]] || continue
-    read -r n state reason comments <<<"${known[$title]}"
     if [[ "$state" == open ]]; then
       if (( comments > 0 )); then
         said="$(list "issues/$n/comments?per_page=100" '.[].body')"
@@ -156,4 +181,5 @@ for (( i = 0; i < count; i++ )); do
   created=$((created + 1))
 done
 
-if (( dry )); then echo "Would create $created, close $closed, skip $skipped."; else echo "Created $created, closed $closed, skipped $skipped."; fi
+if (( dry )); then echo "Would create $created, change $changed, close $closed, skip $skipped."
+else echo "Created $created, changed $changed, closed $closed, skipped $skipped."; fi

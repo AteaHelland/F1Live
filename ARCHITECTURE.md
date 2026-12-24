@@ -231,7 +231,18 @@ messages are sent regardless.
   `Origin` pass.
 - Every response has a Content Security Policy, `nosniff` and a referrer policy. The policy allows
   Google Fonts, so the browser contacts Google for the font.
-- At most 200 live streams, 40 per address. A stream with more than 8 MB unsent is closed.
+- Work (compare, strategy, history), changes without the secret, wrong secrets and live streams are
+  limited per visitor, per socket address and in total, see [docs/API.md](docs/API.md#limits). A
+  visitor is told apart by the socket address and, with `TRUST_PROXY` on (the default), the last
+  `X-Forwarded-For` address. A stream with more than 8 MB unsent is closed.
+- What the limits do not do: they are not a sign-in; anyone can still use what is open, slowly.
+  Whoever reaches the port directly while `TRUST_PROXY` is on can make up forwarded addresses, and
+  is then held only by the socket and total limits. One busy client can use up a total limit for
+  others. Reading pages, sessions, replays and team radio is not counted. They are no protection
+  against a flood from many machines.
+- Error answers carry only sentences the application wrote. System, network and parser messages,
+  which can hold paths or addresses, go to the log. Links in the calendar feed use only a name the
+  page answers to.
 - Push endpoints are accepted only on the push services of Google, Mozilla, Apple and Microsoft, and
   webhooks only on Discord, over https; redirects are not followed. The webhook, the push
   subscriptions and the push key are kept in files of mode 0600 and are neither returned nor logged.
@@ -245,7 +256,8 @@ messages are sent regardless.
 ## Deployment
 
 `docker-compose.yml` builds the image from `Dockerfile` (`node:22-alpine`), maps port 3080 to 3000,
-mounts `./data` on `/data`, and reads `F1LIVE_SECRET` and `ALLOWED_HOSTS` from `.env`. The image
+mounts `./data` on `/data`, and reads `F1LIVE_SECRET`, `ALLOWED_HOSTS`, `TRUST_PROXY` and the alert
+settings from `.env`. The image
 holds `server.js`, `lib/`, `public/` and `tools/`. The health check calls `/healthz`. A reverse proxy
 for HTTPS is needed for push notifications and must not buffer `/api/stream`; see
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
@@ -267,12 +279,17 @@ times. Laps are resampled on equal progress, lined up at the sector lines; gaps 
 empty; distance is speed integrated. `lib/compare.js` answers the requests.
 
 **Strategy.** `public/strategy.js` is pure and runs in the page on the state being shown, so it
-follows delay and replay, and on the server for `/api/strategy`. `public/stints.js` holds the clean
-lap filter both use.
+follows delay and replay, and on the server for `/api/strategy` and `/api/strategy/review`.
+`analyse()` looks ahead. `review()` looks back at a finished race: it fits the same tyre model,
+prices a stop on each lap as it was then, searches the stint plans, and gives each difference a
+margin from the model's uncertainty. `public/stints.js` holds the clean lap filter and joins stints
+on the same set of tyres. The server keeps strategy answers (100 at most).
 
 **History.** `lib/analytics.js` makes one digest per saved session, one at a time, kept in
 `analytics/` and made again when the session is saved again or the digest version changes. Search and
-trends read the digests; season figures come from Jolpica through `jolpica.js`.
+trends read the digests; season figures come from Jolpica through `jolpica.js`. A digest (version 3)
+also holds the best lap and pace per tyre compound and the laps under a safety car, which the compound
+filter and the strategies over the years are read from.
 
 **Alerts.** `lib/events.js` reads what happens from the feed, without timers, using
 `public/racecontrol.js` for the stewards' wording. Ids are made from the session and the happening, so
@@ -284,36 +301,75 @@ only shows notifications; it has no fetch handler and caches nothing.
 **Profiles.** `public/profiles.js` defines and validates them, `lib/profilestore.js` stores them in
 `profiles.json` with a revision number and announces changes over SSE.
 
+**In the page.** `public/ask.js` is the `fetch` the page uses for the API: on `429` it waits as told,
+asks once more and then gives up. `public/place.js` keeps the reader's place while Compare, Strategy
+or History redraws, and holds the redraw while the page is being scrolled.
+
+## Technical debt and where regressions could come from
+
+- **`public/app.js` is about 4000 lines** and holds the live view, replay, layout, spoiler cover,
+  delay and settings. The newer views are separate modules, but get their state from it.
+- **F1's feed is undocumented.** It sends partial updates, leaves fields empty or late (tyres just
+  after a stop, the lap of a pit stop) and can change without notice. The same goes for F1's archive,
+  the token renewal API and, for track outlines, MultiViewer.
+- **Tests run against stand-ins.** The simulator and fakes encode our reading of the feed, so a wrong
+  assumption passes. The checks on real data need data that isn't in the repository and are skipped
+  without it; only one real weekend has been looked at.
+- **Some tests are run by hand.** The browser tests in `test/ui/` are not part of `npm test`, and the
+  repository has no CI.
+- **The same facts are read in more than one place.** Pit stops are read in `app.js`, `analytics.js`,
+  `summary.js` and `history.js`; laps in `lib/laps.js` and, for the session on screen, in
+  `compare-view.js`; the undercut watch in Live is separate from Strategy's model. A fix in one can
+  miss the others.
+- **Delay, replay and spoiler-free are kept by the browser, view by view.** Every new view has to
+  apply them itself; the API never does.
+- **Two ways of routing.** The older endpoints are a chain in `server.js` that mostly ignores the
+  method; the newer ones go through the table in `lib/api.js`, which checks it.
+- **Stored formats live on.** Data folders, profiles (card ids in `profiles.js` must match the cards
+  in `index.html` and `app.js`), digests (raise `VERSION` when their meaning changes) and push
+  subscriptions must stay readable, also by the version before when rolling back.
+- **One queue to Jolpica** serves standings, results and History.
+- **The race review rests on one real race.** Its margins and thresholds in `strategy.js` are
+  judgement, tested on constructed races. A change to the tyre model changes both `analyse()` and
+  `review()`.
+- **The review blocks the server while it runs**, as all calculations do. Caching and the work limit
+  bound it; there are no worker threads.
+- **Limits are in memory and per process.** Their numbers are fixed in `server.js`, `lib/api.js` and
+  `lib/guard.js`.
+
 ## Dependency map
 
 Runtime imports between the project's own files. Node built-ins are left out.
 
 | File | Imports |
 | --- | --- |
-| `server.js` | `lib/`: livetiming, schedule, f1calendar, demo, token, renew, history, jolpica, ics, archive, recorder, f1archive, summary, teammates, guard, api; `public/merge.js` |
-| `lib/api.js` | `lib/`: analytics, archive, compare, errors, telemetry, recorder, notify, profilestore; `public/strategy.js` |
-| `lib/analytics.js` | `lib/`: errors, laps, telemetry; `public/merge.js`, `public/stints.js` |
+| `server.js` | `lib/`: livetiming, schedule, f1calendar, demo, token, renew, history, jolpica, ics, archive, recorder, f1archive, summary, teammates, errors, guard, settings, api; `public/merge.js` |
+| `lib/api.js` | `lib/`: analytics, archive, compare, errors, guard, telemetry, recorder, notify, profilestore, settings; `public/strategy.js` |
+| `lib/analytics.js` | `lib/`: errors, jolpica, laps, telemetry; `public/merge.js`, `public/stints.js` |
 | `lib/compare.js` | `lib/`: errors, laps, telemetry |
 | `lib/laps.js` | `public/`: merge, stints, tracklimits |
 | `lib/telemetry.js` | `lib/recorder.js` |
-| `lib/notify.js` | `lib/`: errors, events, webpush; `public/notify-rules.js` |
+| `lib/notify.js` | `lib/`: errors, events, files, webpush; `public/notify-rules.js` |
 | `lib/events.js` | `public/`: merge, racecontrol, tracklimits |
 | `lib/profilestore.js` | `lib/errors.js`, `public/profiles.js` |
 | `lib/archive.js` | `public/merge.js` |
-| `lib/demo.js` | `lib/livetiming.js`, `public/merge.js` |
-| `lib/f1archive.js` | `lib/livetiming.js`, `lib/archive.js`, `lib/recorder.js`, `lib/history.js`, `public/merge.js` |
+| `lib/demo.js` | `lib/livetiming.js`, `lib/settings.js`, `public/merge.js` |
+| `lib/livetiming.js` | `lib/settings.js` |
+| `lib/guard.js`, `lib/jolpica.js` | `lib/errors.js` |
+| `lib/webpush.js` | `lib/files.js` |
+| `lib/f1archive.js` | `lib/errors.js`, `lib/livetiming.js`, `lib/archive.js`, `lib/recorder.js`, `lib/history.js`, `public/merge.js` |
 | `lib/history.js` | `lib/passes.js`, `public/merge.js` |
 | `lib/ics.js` | `lib/schedule.js` |
 | `lib/recorder.js` | `lib/archive.js`, `lib/passes.js`, `public/merge.js` |
-| `lib/schedule.js` | `lib/f1calendar.js` |
-| `lib/errors.js`, `guard.js`, `jolpica.js`, `livetiming.js`, `renew.js`, `token.js`, `passes.js`, `summary.js`, `teammates.js`, `f1calendar.js`, `webpush.js` | none |
-| `public/app.js` | `merge`, `tracklimits`, `title`, `charts`, `stints`, `strategy`, `racecontrol`, `nav`, `profiles`, and the views `compare-view`, `strategy-view`, `history-view`, `alerts-view`, `profiles-view` |
-| `public/compare-view.js` | `merge`, `tracklimits`, `stints`, `charts` |
+| `lib/schedule.js` | `lib/errors.js`, `lib/f1calendar.js` |
+| `lib/errors.js`, `settings.js`, `files.js`, `renew.js`, `token.js`, `passes.js`, `summary.js`, `teammates.js`, `f1calendar.js` | none |
+| `public/app.js` | `merge`, `tracklimits`, `title`, `charts`, `stints`, `strategy`, `racecontrol`, `nav`, `profiles`, `ask`, `place`, and the views `compare-view`, `strategy-view`, `history-view`, `alerts-view`, `profiles-view` |
+| `public/compare-view.js` | `merge`, `tracklimits`, `stints`, `charts`, `ask` |
 | `public/strategy-view.js` | `merge`, `strategy`, `stints`, `charts` |
-| `public/place.js` | none; keeps the reader's place while a view redraws |
-| `public/history-view.js` | `charts` |
-| `public/alerts-view.js` | `notify-rules`, `charts` |
-| `public/profiles-view.js` | `profiles` |
+| `public/ask.js`, `public/place.js` | none |
+| `public/history-view.js` | `charts`, `ask` |
+| `public/alerts-view.js` | `notify-rules`, `charts`, `ask` |
+| `public/profiles-view.js` | `profiles`, `ask` |
 | `public/strategy.js` | `merge`, `stints`, `racecontrol` |
 | `public/stints.js` | `merge` |
 | `tools/probe.js` | `lib/livetiming.js` |

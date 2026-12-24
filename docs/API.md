@@ -15,7 +15,10 @@ The [comparison, strategy, history, alert and profile](#beta-endpoints) endpoint
 **Format.** Responses are JSON with `Cache-Control: no-store` unless stated. JSON and other text over
 2048 bytes sent through the same helper is gzipped when the client accepts it.
 
-**Errors.** `{ "error": "sentence" }`. These apply to all endpoints:
+**Errors.** `{ "error": "sentence" }`, some with more fields. The sentence is one the application
+wrote. What the system, the network or a parser says of an error (which can hold a path or an
+address) goes to the log only, and the answer gets a fixed sentence such as
+`That didn't work; the log says why.` or `Jolpica: can't be reached`. These apply to all endpoints:
 
 | Status | When |
 | --- | --- |
@@ -23,9 +26,39 @@ The [comparison, strategy, history, alert and profile](#beta-endpoints) endpoint
 | 403 | A method other than GET or HEAD with an `Origin` from another site |
 | 413 | A request body over 64 kB |
 | 421 | `ALLOWED_HOSTS` is set and the `Host` is not allowed |
-| 500 | Unexpected error |
+| 429 | Over a [limit](#limits) |
+| 500 | Unexpected error: `Something went wrong here; the log says what.` |
 
 A session `id` is `<year>/<weekend>/<session>`, URL-encoded.
+
+## Limits
+
+Each limit allows a burst and then refills, and is counted three ways: per visitor, per socket
+address and for everyone together. The first one that is used up refuses.
+
+| What is counted | Per visitor | Per socket address | Everyone |
+| --- | --- | --- | --- |
+| Work: `/api/compare/…`, `/api/strategy…`, `/api/history/…` | 60, then 5 a second | 240, then 32 a second | 300, then 40 a second |
+| Changes without the secret: every POST, PUT and DELETE | 40, then 1 a second | 160, then 4 a second | 200, then 5 a second |
+| Wrong secrets (`X-F1Live-Secret`) | 10, then 10 a minute | 80, then 80 a minute | 100, then 100 a minute |
+| Live streams open at once | 40 | 160 | 200 |
+
+- Over a limit the answer is `429` with a `Retry-After` header (seconds) and
+  `{ "error": "Too many requests at once. Try again in 1 second.", "retryAfter": 1 }`. The other
+  sentences begin `Too many changes at once.` and `Too many wrong secrets.` A refused request costs
+  nothing. Streams are the exception: `503` `too many live connections`.
+- A visitor is the socket address plus the last `X-Forwarded-For` address. With `TRUST_PROXY=0` it
+  is the socket address alone, see [CONFIGURATION.md](CONFIGURATION.md#environment-variables).
+- A request without the secret header is not a wrong secret. A right one is never counted, neither
+  as wrong nor as a change. After too many wrong ones a visitor is not compared at all for a while,
+  right or not. A visitor who has given the right one since the server started is not held up when
+  others use up the shared totals.
+- Counts are kept in memory and start over with the server. Wrong secrets are logged at most once a
+  minute, as a number.
+- The page waits as told (up to 30 seconds), asks once more and then shows the message.
+
+Two older limits remain: `429` `One test every five seconds.` for alert tests, and `503` when too
+many seasons or recordings are asked for.
 
 ## Server
 
@@ -41,13 +74,15 @@ A session `id` is `<year>/<weekend>/<session>`, URL-encoded.
   token: { present, expires, source, savedAt, renewal } }
 ```
 
+`live.lastError` is a sentence of the dashboard's own; the cause is in the log.
+
 `live.status` is `idle`, `connecting`, `connected`, `disconnected` or `error`. Demo mode adds
 `live.demo`. Without a token, `token` is only `{ present: false }`. `renewal` is `null` or
 `{ possible, sessionExpires, state, lastAttempt, lastResult, nextTry }`. The token is never included.
 
 ### GET /api/stream
 
-Server-sent events. Errors: `503` when there are 200 streams, or 40 from one address.
+Server-sent events. Errors: `503` `too many live connections`, see [Limits](#limits).
 
 | Event | Data |
 | --- | --- |
@@ -57,7 +92,7 @@ Server-sent events. Errors: `503` when there are 200 streams, or 40 from one add
 | `status` | As `/api/status` |
 | `sessions` | `{ saved: <id> }` |
 | `alert` | One [alert event](#alerts) |
-| `profiles` | `{ rev }`: the profiles changed |
+| `profiles` | `{ rev }`: the profiles changed. Sent at once, then at most one a second, ending with the latest |
 | `seen` | The watched map, as `/api/seen` |
 
 The stream sets `retry: 3000` and sends a comment every 15 seconds.
@@ -75,7 +110,7 @@ The current merged state, keyed by F1 topic. Not delayed.
 | GET `/api/season` | `year`, default this year, 1950 to next year | `{ season, races: [{ round, name, date, hasSprint, done }] }` | 400 bad year, 502 |
 | GET `/api/results` | `year` (required), `round` 1 to 30 (required), `kind` = `race` (default), `sprint`, `qualifying` | `{ season, round, kind, name, date, rows }`. `rows` is empty, without `name` and `date`, when not published. Row: `{ pos, posText, code, number, name, team, grid, laps, status, time, points, fastest, fastestTime, q1, q2, q3 }` | 400 bad year/round or `bad kind`, 502 |
 | GET `/api/teammates` | `year`, as for season | `{ season, rounds, missing, pairs: [{ team, a, b, quali, race, dnf, rounds, gap, gapRounds }] }` | 400, 502 |
-| GET `/calendar.ics` | `main=1`: race, qualifying and sprint only. `alarm`: minutes, 0 to 240 | `text/calendar`, `Cache-Control: no-cache`. `alarm` is rounded to whole minutes | |
+| GET `/calendar.ics` | `main=1`: race, qualifying and sprint only. `alarm`: minutes, 0 to 240 | `text/calendar`, `Cache-Control: no-cache`. `alarm` is rounded to whole minutes. Events link to the page only if it was asked for under a name it answers to | |
 
 ## Sessions and replay
 
@@ -197,8 +232,8 @@ was left out.
 - A write needs `Content-Type: application/json` (`415` `JSON expected.`) and a JSON object as body
   (`400` `That isn't valid JSON.` or `A JSON object expected.`), at most 64 kB (`413`), and no
   `Origin` from another site (`403`).
-- Errors are `{ "error": "sentence" }`, some with more fields. An unexpected one is `500`
-  `Something went wrong here; the log says what.`
+- Errors are as under [Rules for every request](#rules-for-every-request). Calculating endpoints
+  and writes are [limited](#limits).
 - Auth: none, except where "secret" is said (`401 { "error": "Wrong or missing secret.", "needSecret": true }`).
 - A session `id` is as above, or `live` for the session that is on. `400` `That isn't a session.`,
   `404` `This session isn't saved here.`, `This session's files can't be read.` or
@@ -295,10 +330,48 @@ The page does not call this: it runs the same code on what it is showing. The mo
   "assumptions": ["…"], "limitations": ["…"] }
 ```
 
+The same question about the session that is on gets the same answer for two seconds.
+
 When it cannot say anything it still answers `200`, with `ok: false`, a `reason` (for example
 `The race is over.`, `Strategy is worked out for races and sprints only.`) and the other fields empty
 or `null`. Errors: `400` `"driver" must be a car number.`, `"lap" must be a whole number from 1.`,
 and the session errors.
+
+### GET /api/strategy/review
+
+A race that is over, looked back on: what was driven against other tyres and stops, all worked out
+by the same model. What it means and where it stops is in [FEATURES.md](FEATURES.md#race-review).
+Parameters `id` (default `live`) and `driver` (car number, required); `lap` is ignored. The pit loss
+is worked out or typical: the one set on the page is not known here.
+
+A real answer from the made-up race, shortened:
+
+```json
+{ "ok": true, "reason": null, "driver": "7", "totalLaps": 40, "laps": 40,
+  "driven": { "start": "MEDIUM", "stops": [{ "lap": 18, "compound": "SOFT", "under": null },
+                { "lap": 28, "compound": "MEDIUM", "under": "sc" }],
+              "label": "2 stops · Medium → Soft → Medium", "modelled": 2754.3, "measured": 2637.5, "position": 2 },
+  "plans": [{ "start": "SOFT", "stops": [{ "lap": 15, "compound": "SOFT", "under": "sc" }, "…"],
+              "modelled": 2741.3, "delta": -12.9, "margin": 117.2, "hindsight": true, "assumed": false,
+              "thin": null, "label": "2 stops · Soft → Soft → Medium" }, "…"],
+  "verdict": { "level": "close", "text": "Can't be told: there was a safety car, …" },
+  "fit": { "laps": 13, "medianErrorS": 0.206, "totalErrorS": 116.8, "attributed": [], "leftErrorS": 116.8, "wear": [] },
+  "model": { "…": "…" }, "confidence": { "level": "low", "score": 44, "reasons": ["…"] },
+  "inputs": ["…"], "assumptions": ["…"], "limitations": ["…"] }
+```
+
+| Field | Meaning |
+| --- | --- |
+| `driven.modelled`, `driven.measured` | The model's time for what was driven, and the real one (`null` if unknown), in seconds. `position` is as classified |
+| `under` | `sc` or `vsc` when the stop was priced as one under it |
+| `plans` | Quickest first. `delta` is `modelled` minus `driven.modelled`, negative is quicker. A difference inside `margin` says nothing. `hindsight`: counts on a stop under a safety car or VSC. `assumed`: uses a typical tyre value. `thin`: why it is less sure, or `null` |
+| `verdict.level` | `quicker`, `best` or `close` (too close to call, or cannot be judged; `text` says which) |
+| `fit` | How far the model is off for this driver. `attributed`: `[{ lap, secs, what }]`, time in the pit lane that is taken out; `leftErrorS`: the rest; `wear`: `[{ compound, laps, diff, clear }]`, how this driver's tyres wore against the field's, in s a lap |
+
+With `ok: false` (still `200`) there is a `reason`, `plans` is empty and `driven`, `verdict`, `fit`
+and `model` are `null`. For example: only races and sprints, the driver did not finish, the race is
+not over for this driver, wet or intermediate tyres were used, there was a red flag, too few clean
+laps. Errors: `400` `"driver" must be a car number.` and the session errors.
 
 ## History
 
@@ -308,7 +381,12 @@ except `season`, which asks Jolpica.
 ### GET /api/history/search
 
 Parameters, all optional: `season`, `event` (meeting or circuit), `driver`, `team`, `code`, `q` (each
-at most 100 characters), `limit` (1 to 200, default 50), `offset`.
+at most 100 characters), `limit` (1 to 200, default 50), `offset`, `compound`.
+
+**`compound`** is `SOFT`, `MEDIUM`, `HARD`, `INTERMEDIATE` or `WET` here and in `trends`, `laps` and
+`strategies`; anything else is `400` `"compound" must be one of SOFT, MEDIUM, HARD, INTERMEDIATE, WET.`
+In a search it keeps the sessions in which anyone used that tyre; with `driver` or `team`, those in
+which they did. `facets.compounds` lists the tyres there are saved stints on.
 
 ```json
 { "total": 3,
@@ -318,7 +396,8 @@ at most 100 characters), `limit` (1 to 200, default 50), `offset`.
     "complete": true, "missing": [] }, "…"],
   "pending": 0,
   "facets": { "seasons": [2026], "events": ["Australian Grand Prix", "…"], "codes": ["Q", "…"],
-              "drivers": [{ "tla": "ARE", "name": "Max Arendt" }, "…"], "teams": ["Aurora Racing", "…"] } }
+              "drivers": [{ "tla": "ARE", "name": "Max Arendt" }, "…"], "teams": ["Aurora Racing", "…"],
+              "compounds": ["SOFT", "MEDIUM", "HARD"] } }
 ```
 
 `pending` counts sessions not read yet (a search waits at most 1.5 s for them); ask again. Errors:
@@ -329,7 +408,7 @@ at most 100 characters), `limit` (1 to 200, default 50), `offset`.
 `id`. The digest of one saved session.
 
 ```json
-{ "version": 1, "id": "2026/R01 - Melbourne/R", "savedAt": "…",
+{ "version": 2, "id": "2026/R01 - Melbourne/R", "savedAt": "…",
   "session": { "name": "Race", "code": "R", "type": "race", "year": 2026, "round": 1, "circuit": "Melbourne",
                "meeting": "Australian Grand Prix", "start": "2026-03-08T04:00:00.000Z", "laps": 40 },
   "complete": true, "missing": [],
@@ -339,6 +418,8 @@ at most 100 characters), `limit` (1 to 200, default 50), `offset`.
                "clean": 5, "median": 63.074, "slope": 0.125, "drift": null }, "…"],
   "stops": [{ "num": "3", "lap": 18, "lane": 22.187, "still": 3.2, "from": "SOFT", "to": "MEDIUM", "neutralised": false }, "…"],
   "neutralised": { "sc": 7, "vsc": 6, "red": 0 },
+  "neutral": [{ "kind": "sc", "from": 2, "to": 3 }, "…"], "over": true,
+  "bestBy": { "SOFT": ["…"] }, "paceBy": { "SOFT": [{ "num": "3", "n": 9, "gapPct": -2.339 }, "…"] },
   "best": [{ "num": "3", "lap": 20, "secs": 61.789, "time": "1:01.789", "s": [20.334, 21.13, 20.324],
              "compound": "MEDIUM", "tyreAge": 2 }, "…"],
   "pace": [{ "num": "3", "n": 9, "median": 62.941, "gapPct": -2.657 }, "…"],
@@ -357,6 +438,9 @@ Errors: the session errors, or `400`/`404` `Nothing can be read from this sessio
 | `season` | Year |
 | `drivers`, `teams` | Comma separated. With `teams` present (also empty) the series are teams |
 | `code` | Which sessions: Q or SQ for `quali`, races or sprints for the others |
+| `compound` | `quali`: only laps on that tyre, against the best on it. `race`: only clean laps on it, each against the field in the same lap. `tyres`: only stints on it, against the usual stint on it. With `pits` it is `400` |
+
+The answer carries `compound` (`null` without).
 
 ```json
 { "metric": "quali", "label": "Gap to the fastest lap of the session", "unit": "%", "lowerIsBetter": true,
@@ -391,8 +475,9 @@ seasons that weren't cached have been asked for within an hour (Jolpica allows 5
 
 ### GET /api/history/laps
 
-Best lap per driver and year at one circuit, from saved sessions. `circuit`, and `code` (default
-`Q`). Without `circuit` only the list of circuits is filled in.
+Best lap per driver and year at one circuit, from saved sessions. `circuit`, `code` (default
+`Q`) and `compound` (best lap on that tyre; a year without one has no drivers). Without `circuit`
+only the list of circuits is filled in. The answer carries `compound`.
 
 ```json
 { "circuit": "Melbourne", "code": "Q", "circuits": ["Melbourne"],
@@ -401,6 +486,36 @@ Best lap per driver and year at one circuit, from saved sessions. `circuit`, and
       "secs": 75.877, "time": "1:15.877", "lap": 2, "s": [25.675, 25.032, 25.169], "compound": "SOFT" }, "…"] }],
   "missing": [] }
 ```
+
+### GET /api/history/strategies
+
+How the races at one circuit were driven, in every saved year. `circuit`, `code` = `R` (default) or
+`S`, and `compound` (only drivers who used that tyre).
+
+```json
+{ "circuit": "Melbourne", "code": "R", "compound": null, "circuits": ["Las Vegas", "Melbourne"],
+  "years": [{ "year": 2026, "round": 1, "id": "2026/R01 - Melbourne/R", "meeting": "Australian Grand Prix",
+    "raceLaps": 40, "rain": false, "complete": true, "missing": [],
+    "neutralised": { "sc": 7, "vsc": 6, "red": 0 }, "neutral": [{ "kind": "sc", "from": 2, "to": 3 }, "…"],
+    "winner": { "tla": "ARE", "name": "Max Arendt", "team": "Aurora Racing", "color": "#E8002D" },
+    "drivers": [{ "pos": 1, "tla": "ARE", "name": "Max Arendt", "team": "Aurora Racing", "color": "#E8002D",
+      "laps": 39, "stops": 1, "strategy": "SOFT-HARD",
+      "stints": [{ "compound": "SOFT", "from": 1, "to": 17, "laps": 17, "startAge": 0, "fresh": true }, "…"] }, "…"] }],
+  "summary": { "years": 1, "drivers": 10, "unknown": 0,
+    "byYear": [{ "year": 2026, "id": "…", "strategies": ["SOFT-HARD"], "n": 3, "of": 10 }],
+    "stops": [{ "stops": 1, "n": 4, "share": 0.4 }, "…"],
+    "stints": [{ "compound": "SOFT", "n": 12, "median": 17, "min": 8, "max": 21 }, "…"] },
+  "missing": [], "notes": ["…"] }
+```
+
+The figures in `summary` are illustrative. `years` is newest first. `drivers` are the first ten as
+classified by live timing who did nine tenths of the winner's laps. `from` and `to` are both
+included (unlike in a digest). `stops` counts changes of tyres, also under a red flag. Where F1 left
+out a compound or laps, `strategy` and `stops` are `null`; the driver is listed and counted in
+`summary.unknown` only. `byYear` holds the most used strategies, several when they are level and
+none when no two are the same. Sessions that are not over, cannot be read or have no tyres are in
+`missing` as `{ id, year, why }`. Without `circuit`, or for an unknown one, `years` is empty.
+Errors: `400` `"code" must be R (races) or S (sprints).` and a bad `compound`.
 
 ## Alerts
 

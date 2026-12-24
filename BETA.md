@@ -1,13 +1,7 @@
 # Beta
 
-## Status
-
-Not released. The code is on the `beta` branch and its automated tests pass (`npm test`; the checks
-that need real session data are skipped without it). It adds Compare, Strategy, History, alerts and
-profiles; see [docs/FEATURES.md](docs/FEATURES.md). The state of each planned item is in
-[docs/beta/roadmap.json](docs/beta/roadmap.json): `done` means built, checked by tests against
-stand-in data and with no known open defect; anything that needs a real feed, service or device, or
-a check by hand that hasn't been recorded, is `open`. Take a backup of `data/` before installing:
+What is there, what was verified and what is still open: [docs/beta/STATUS.md](docs/beta/STATUS.md).
+This page has the detail behind it. Take a backup of `data/` before installing:
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#backup).
 
 ## What to test
@@ -21,12 +15,9 @@ a check by hand that hasn't been recorded, is `open`. Take a backup of `data/` b
 - Imported sessions from several weekends, including a sprint, a wet race and a red-flagged one.
 - Profiles changed on two devices at once.
 
-## What has been verified
+## Checks against real data
 
-With made-up data: the automated tests, and a walk through the page in headless Chrome against the
-demo (`test/ui/smoke.js`, phone and desktop widths, no errors).
-
-With real data, one real race weekend: 2026 Melbourne qualifying and race, imported from F1's archive.
+One real race weekend: 2026 Melbourne qualifying and race, imported from F1's archive.
 The time difference at the finish matches the official lap times within 5 ms, the speed at the line
 matches F1's own within about 1 km/h, and slow corners of different cars line up within 0.5% of a lap.
 Pace, stints, stops, qualifying gaps and trends were worked out again independently, without differences.
@@ -49,17 +40,23 @@ Strategy, run afterwards on that race for 13 cars as of each lap, against what h
 
 Two virtual safety cars early in that race explain much of the early error. One race is not proof.
 
-## Not verified
+## Race review
 
-- A live session with a real feed.
-- Season figures and calendar matching against the real Jolpica.
-- Real push services and a real Discord channel.
-- iPhone and Safari.
-- A sprint, a wet race and a red-flagged race.
-- Building the container image (Docker Hub was not reachable from the build machine).
-- Background notifications in a tab hidden for longer than a few minutes, where browsers slow timers down.
+Tested on constructed races whose answer is known, and run on **one real race** (2026 Melbourne).
+There no finisher was told that another strategy was quicker: 16 came out "Too close to call" and one
+"Can't be told", as 18 minutes in the pits decided his race. The quickest plan's margin was 20 to 81 s,
+33 s for the driver in the middle. That is the model saying it can't tell, not that all strategies
+were equal.
+
+In constructed races where tyres wear differently on every car, 21 of 493 "quicker" verdicts were
+outside their margin at first, 10 of them the wrong way round. The driver's own stints are now held
+against the field's, and none of the 171 that are left was. It says "quicker" less often for it. More
+real races are needed to see whether the margins are right.
 
 ## Known limitations
+
+- Background notifications in a tab hidden for longer than a few minutes have not been tried;
+  browsers slow timers down there.
 
 - Strategy does not model traffic, tyre cliffs, which tyre sets are left or what is still to come.
   Its confidence is not a probability.
@@ -68,6 +65,9 @@ Two virtual safety cars early in that race explain much of the early error. One 
 - Demo sessions are not saved, so History is empty in demo mode, and nothing is sent.
 - Notifications and Discord do not follow spoiler-free.
 - There is no sign-in: anyone who reaches the page can change profiles and subscribe a device.
+- The race review judges neither traffic, how a stop went, which tyre sets were left nor what others
+  would have done. It gives nothing for wet tyres, red flags or a driver who didn't finish.
+- Tyre strategies over the years are only as long as what is imported.
 - History's season figures depend on Jolpica.
 - About four seasons an hour can be added up in History, to stay under Jolpica's limit of 500 requests
   an hour. Seasons already fetched always work.
@@ -93,7 +93,41 @@ or deleting the shared profiles, and adding a push device (50 in all). The secre
 token, the Discord settings and replacing a saved session. Without a secret all of that is open too,
 so set one, and keep a sign-in in front of a public address.
 
+## Limits (round 2)
+
+Requests that calculate, changes without the secret, wrong secrets and live streams are limited per
+visitor, per socket address and in total; the numbers are in [docs/API.md](docs/API.md#limits).
+They keep a loop or password guessing from taking the server over. They do not:
+
+- replace a sign-in: everything that is open stays open, only slower;
+- tell visitors apart reliably when the port is reached directly with `TRUST_PROXY=1`, as the
+  forwarded address can be made up (the socket and total limits still hold);
+- keep one client from using up a shared limit, so that others get `429` for a while;
+- count reading pages, saved sessions, replays or team radio;
+- survive a restart, or help against a flood from many machines.
+
+### Round 2
+
+A second review by the same independent reviewer, of what round 2 changed and of what the first one
+covered only in part. No critical or high defect. Found and fixed: nothing slowed down guessing the
+secret; shared data could be changed without any limit; one visitor making up forwarded addresses could
+take every live stream; error answers could name folders on the server; a calendar link could be
+given another address or scheme.
+
+- **Limits:** 200 wrong guesses from made-up addresses don't lock out anyone who has given the right
+  secret since the server started. A device that hasn't is refused until the attack lets up. Six
+  browsers at one address opening every view never reached a limit.
+- **Git history:** no tokens, webhooks, keys or passwords in any version of any file.
+- **CORS:** the server sends no such headers, and refuses changes that come from another website.
+- **Exposure:** the compose file publishes port 3080 on every interface. Without a proxy in front, set
+  `TRUST_PROXY=0`.
+- **Team radio:** the same answers, clicks and failures as before the beta, apart from the wording when
+  F1's archive can't be reached.
+
+
 ## Performance
+
+Round 1; round 2 has not been measured again.
 
 Measured with the real race played through the server in 60 seconds, with 5 pages connected, on a
 machine with 2 cores. Taken before the last fixes, which don't touch these paths.
@@ -109,3 +143,7 @@ machine with 2 cores. Taken before the last fixes, which don't touch these paths
 - In the browser at 10x replay: Live 111 ms of work a second (98 before the beta), Strategy 34 ms.
   Page memory stayed at 9 to 12 MB over 5 minutes and 480 changes of view.
 - A view that isn't showing makes no requests.
+
+Round 2 against round 1, on the real race: 40,000 updates with 10 pages open took 1.8 s of processor
+time (1.5 to 1.8 before), Strategy kept the page busy 4.4% of the time at 10x replay (5.6% before), and
+History over 200 sessions took 4.3 s the first time and 0.1 s after.

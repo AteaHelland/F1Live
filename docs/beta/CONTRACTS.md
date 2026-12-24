@@ -157,7 +157,7 @@ the page runs the engine itself so that it follows the delay and the replay.
 ```
 GET /api/history/search?season=&event=&driver=&team=&code=&q=&limit=&offset=
   → { total, pending, sessions: [{ id, year, round, circuit, meeting, code, name, start, recorded, drivers, teams, complete, missing: [] }],
-      facets: { seasons, events, drivers: [{ tla, name }], teams, codes } }
+      facets: { seasons, events, drivers: [{ tla, name }], teams, codes, compounds } }
 GET /api/history/session?id=        → digest (below)
 GET /api/history/trends?metric=quali|race|pits|tyres&season=&drivers=VER,NOR&teams=&code=
   → { metric, label, unit, lowerIsBetter, season, code, by: "driver"|"team", series: [{ key, label, color, points: [{ x: "R05", id, round, value, n, note }] }],
@@ -172,12 +172,12 @@ GET /api/history/laps?circuit=&code=Q → { circuit, code, circuits: [..], years
 Digest:
 
 ```
-{ version, id, savedAt, session: { name, code, type: "race"|"qualifying"|"practice", year, round, circuit, meeting, start, laps }, complete, missing: [string],
+{ version, id, savedAt, session: { name, code, type: "race"|"qualifying"|"practice", year, round, circuit, meeting, start, laps }, over, complete, missing: [string],
   results: [{ num, tla, name, team, color, pos, laps, best, q?: [secs|null], grid?, gap?, out?, stops? }],
   stints: [{ num, stint, compound, fresh, from, to, startAge, clean, median, slope, drift }],
   stops: [{ num, lap, lane, still, from, to, neutralised }],   // seconds in the pit lane and standing still
-  neutralised: { sc, vsc, red }, best: [{ num, lap, secs, time, s, compound, tyreAge }],
-  pace: [{ num, n, median, gapPct }], fieldMedian, weather: { air, track: { min, max, median }, rain }|null }
+  neutralised: { sc, vsc, red }, neutral: [{ kind, from, to }], best: [{ num, lap, secs, time, s, compound, tyreAge }], bestBy: { SOFT: [{ num, lap, secs, time, s, tyreAge }] },
+  pace: [{ num, n, median, gapPct }], paceBy: { SOFT: [{ num, n, gapPct }] }, fieldMedian, weather: { air, track: { min, max, median }, rain }|null }
 ```
 
 - Built once per saved session, one at a time, cached in `DATA_DIR/analytics/`, rebuilt when `savedAt` or
@@ -357,3 +357,153 @@ pushes. QA reports defects to the owner and does not rewrite their code.
 | `app.js` is one 4000-line module | new views are separate modules given a small context object |
 | Strategy numbers read as F1's own | "estimate" label, inputs, assumptions, confidence and limits always in view |
 | iPhone push needs the page on the Home Screen and https | detect and explain in the alerts view |
+
+## 10. Round 2
+
+The second brief was checked against the code. What it asks for beyond round 1:
+
+| Asked for | State before round 2 | Owner |
+| --- | --- | --- |
+| Compare the driven strategy with the alternatives | missing: the engine stopped at "The race is over." | backend: `review()`; frontend: view |
+| History filter on tyre compound | missing; season, event, session, driver and team are there | backend + frontend |
+| Rate limit on the endpoints that calculate | only the live streams and outgoing messages were limited | backend |
+| Every number tells live, recorded, historical and estimate apart | in the new views; checked again on all | frontend |
+| Frontend tests: choosing drivers, profiles, editing a layout, alert settings, loading/empty/error states, sizes | partly | QA, `test/ui/` |
+| Proxy trust, CORS, git history, build files | reviewed in part | QA; `TRUST_PROXY`, limits, settings: backend |
+| Eight milestones, an owner in each issue | seven, no owner | coordinator |
+
+Team radio stays exactly as it is: nobody edits it.
+
+### Race review: `review({ state, history, driver, pitLossManual = 0, race = null })` in `public/strategy.js`
+
+Looks back at a race that is over for this driver (finished, or the session is over), with everything
+that is known by then. Pure and deterministic, like `analyse()`, and built from the same parts.
+
+```
+{ ok, reason, driver, totalLaps, laps,            // laps: the ones this driver did
+  driven: { start: "MEDIUM", stops: [{ lap, compound, under: null|"sc"|"vsc" }], label, modelled, measured: secs|null, position },
+  plans: [{ start, stops: [{ lap, compound, under }], modelled, delta, margin, hindsight, assumed, thin: null|string, label }],   // quickest first; delta = modelled − driven.modelled, − = quicker
+  verdict: { level: "close"|"quicker"|"best", text },
+  fit: { laps, medianErrorS, totalErrorS, attributed: [{ lap, secs, what }], leftErrorS, wear: [{ compound, laps, diff, clear }] },   // how well the model repeats the race that was driven
+  model, confidence, inputs, assumptions, limitations }
+```
+
+- **Like with like:** a plan is compared with the *modelled* time of the driven strategy, never with the
+  measured one. The measured time is shown next to it, and `fit` says how far the model is off.
+- Stops keep the price they'd have had on that lap: cheaper under the safety cars that really came out.
+  That is hindsight nobody had during the race; it is said in `assumptions`, and each plan shows `under`.
+  Next to the best plan with hindsight there is always the best one that doesn't stop under a safety car.
+- One- and two-stop plans (and the driven number of stops, if more), stint and compound rules as in
+  `analyse()`. Compounds nobody ran are left out here: there's nothing to look back on.
+- `margin` (s) is what a difference must be beyond to count: the tyres as far as the two races use them
+  differently, how much a stint is off by itself, the stops they don't share, and luck: the quickest of
+  many plans that are really as good comes out ahead by √(2·ln m) deviations (m plans). Without that last
+  part Melbourne 2026 had 14 of 17 finishers beaten by a plan of their own, the winner included.
+- **The driver's own error counts in `margin`**, so no difference smaller than `|fit.leftErrorS|` is ever
+  called. `totalErrorS` is modelled − measured. `attributed` is the part of it that can be put a number on
+  from the times in the pit lane: a stop over 2 s longer than usual, or a visit without new tyres (a
+  penalty, a repair), which is no stop of the strategy. Any other plan would have had that too. `leftErrorS`
+  is what remains, and what the page should show as how far the model is off; each part is in `inputs`.
+- **Tyres are taken to wear alike on every car**, which is said in `assumptions` and `limitations`, and checked.
+  The driver's own stints of 8 clean laps or more are held against the model: `fit.wear: [{ compound, laps,
+  diff, clear }]`, `diff` in s a lap more than the field lost (− = less), `clear` when that is beyond doubt.
+  `margin` grows by what it does over the laps that a plan and the driven race differ in, and by how far cars
+  differ in this race at all. A clear difference caps the confidence at 64. A `quicker` verdict is `medium` at
+  most unless the driver had such a stint on every compound of the plan. The reasons say which.
+- `thin` says that a plan drives a tyre to an age that fewer than three cars had clean laps at, and what
+  was seen of it. Such a plan is listed, but never `quicker`, and lowers the confidence.
+- `hindsight`: a stop under a safety car or VSC. What such a stop cost is worked out from the cars that made
+  one, against those that drove on (three or more), else the usual share. No stops while race control had
+  the pit entry closed. No plan runs a compound for longer than somebody did.
+- `close` is also the answer when the model can't judge: a real safety car (it closes the gaps up), part of
+  the field on wet-weather tyres, or a long repair. `text` says which. `quicker` names the surest plan, not
+  the one with the biggest number, and never one with tyres that count as assumed.
+- A difference smaller than `margin` is `close`. No finishing position for a plan.
+- `ok: false` with a reason: not a race or sprint, retired, wet or intermediate tyres used by the
+  driver, red flag (free tyre change), under 3 clean laps, race not over for this driver.
+
+`GET /api/strategy/review?id=<saved id|live>&driver=<num>` → the same. In the page the Strategy view
+shows it by itself once the session on screen is over, from `state` and `shownHist()`. An unwatched race
+stays covered as everywhere else.
+
+### History: `compound=SOFT|MEDIUM|HARD|INTERMEDIATE|WET`
+
+On `/api/history/search` (sessions in which anyone, or the `driver`/`team` asked for, ran it; facet
+`compounds`), `/api/history/trends` (`race` and `tyres`: only stints on it; `quali`: only laps set on it;
+`pits`: 400) and `/api/history/laps` (best lap on it). Anything else is 400. The answers of the last two
+carry `compound` (`null` without it).
+
+- `race` holds each clean lap against what the field did in that lap before comparing, as a compound is
+  only used in a part of the race. How old the tyres were still counts.
+- `quali` is each driver's best lap on the compound, in whichever part, against the best lap on it.
+- `tyres` is against the usual stint on that compound, not against the field.
+- Digests got new fields for this (now version 3, as qualifying laps are filed under the right set): `over`, `neutral: [{ kind, from, to }]` (the leader's laps), `bestBy` and
+  `paceBy` (per compound) are new. They are made again by themselves, once.
+
+### History: tyre strategies over the years
+
+```
+GET /api/history/strategies?circuit=&code=R|S[&compound=]      // code: R by default
+  → { circuit, code, compound, circuits: [..],
+      years: [{ year, round, id, meeting, raceLaps, rain, complete, missing: [string],
+                neutralised: { sc, vsc, red }, neutral: [{ kind: "sc"|"vsc"|"red", from, to }],     // laps
+                winner: { tla, name, team, color }|null,
+                drivers: [{ pos, tla, name, team, color, laps, stops, strategy: "MEDIUM-HARD",
+                            stints: [{ compound, from, to, laps, startAge, fresh }] }] }],          // newest first
+      summary: { years, drivers, unknown,
+                 byYear: [{ year, id, strategies: ["MEDIUM-HARD"], n, of }],
+                 stops: [{ stops, n, share }], stints: [{ compound, n, median, min, max }] },
+      missing: [{ id, year, why }], notes: [string] }
+```
+
+- Without `circuit` only `circuits` is filled in; one that isn't saved gives no years. Both are 200.
+- `drivers` are the first ten, classified (nine tenths of the winner's laps). `from` and `to` are the first
+  and last lap of a stint, both included, unlike in a digest.
+- `stops` is the number of tyre changes, those under a red flag included. `strategy` and `stops` are `null`
+  when F1 left out a compound or laps: such a driver is listed, counted in `summary.unknown` and nowhere else.
+- `byYear.strategies` are the most used ones, several when level, none when no two did the same.
+- With `compound` only drivers who ran it are listed and counted.
+- Sessions that weren't over when last saved, are damaged or have no tyres are in `missing`.
+
+### Rate limit
+
+Three tiers each: per visitor, per socket address (as whoever reaches the server directly can make up the
+forwarded one) and for everyone together. "At once" is what is there at the start; it refills by the rate.
+
+| What | Visitor | Socket address | Everyone |
+| --- | --- | --- | --- |
+| Work: `/api/compare/*`, `/api/strategy*`, `/api/history/*` | 60 at once, 5/s | 240, 32/s | 300, 40/s |
+| Changes without the secret: every POST, PUT and DELETE | 40 at once, 1/s | 160, 4/s | 200, 5/s |
+| Wrong secrets (`X-F1Live-Secret`) | 10, 10 a minute | 80, 80 a minute | 100, 100 a minute |
+| Live streams open | 40 | 160 | 200 (503 beyond, as before) |
+
+- Over it: 429, `Retry-After` in seconds and `{ error, retryAfter }`; the page waits and tries once more.
+  What is refused costs nothing. Normal use must never get near it: the page asks for telemetry at most
+  every 250 ms, and a view needs up to three answers.
+- A request without the secret's header isn't a wrong one, and a right one is never counted, here or as a
+  change. After too many wrong ones a visitor isn't even compared any more, right or not. A visitor who gave
+  the right one since the start isn't held up when others have used up the total. One log line a minute at
+  most, with the number only.
+- `TRUST_PROXY` (1 by default): visitors are told apart by the socket's address and the last forwarded one.
+  0: by the socket's address alone, for a server without a reverse proxy. One place for all limits:
+  `visitorOf()` in `lib/guard.js`. The lists are bounded (5000 visitors).
+- `profiles` events are bundled: the first at once, then one a second at most, always ending with the last `rev`.
+
+### What an answer says when something fails
+
+Only sentences written here go into an answer. What the system, the network or a parser says can hold a
+path, an address or a piece of a file: that goes to the log, and the answer gets a fixed sentence
+(`plain()` in `lib/errors.js`). The log line names the session or what else was asked for, the cause and
+the file (`causeOf()`), never what is in it. `live.lastError` in `/api/status` keeps to this too. Trouble that comes back with every request or every minute is logged once an hour.
+
+### Settings that can't be used
+
+`lib/settings.js`: a number that isn't one, or is out of bounds, gives the default and a line in the log
+(`PORT`, `BUFFER_SECONDS` 0–3600, `RECORD_LEAD` 0–240, `RECORD_WEEKENDS`, `LIVETIMING_SILENT_SECONDS`, `DEMO_FFWD`,
+`DEMO_SPEED`). `ALERTS`, `RECORD`, `F1TV_RENEW` and `TRUST_PROXY` take 0/false/no/off and 1/true/yes/on. `ALLOWED_HOSTS`
+with text but no usable name is said in the log; the page then still answers to any name.
+
+### Labels
+
+One set, used in every view: **live**, **replay** or **recorded**, **historical** (Jolpica or a saved
+session) for where data is from; *measured*, *derived*, *estimate* for what a number is.

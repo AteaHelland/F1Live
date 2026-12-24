@@ -2,7 +2,42 @@
 
 ## Unreleased: Beta
 
-See [BETA.md](BETA.md) for what has and hasn't been verified.
+See [docs/beta/STATUS.md](docs/beta/STATUS.md) for what has and hasn't been verified.
+
+### Round 2
+
+Added:
+
+- Race review: Strategy looks back on a finished race and holds what was driven against other tyres
+  and stops, with a margin on every difference (`GET /api/strategy/review`).
+- History: tyre strategies at a circuit over the years (`GET /api/history/strategies`), and a tyre
+  compound filter for sessions, trends and circuit laps (`compound=`).
+- Limits per visitor, per address and in total on calculating requests, changes and wrong secrets;
+  `429` with `Retry-After`. The page waits and tries once more.
+- Setting `TRUST_PROXY`.
+- Labels everywhere for where data is from and what a number is.
+- More browser tests.
+
+Changed:
+
+- Live streams are limited per visitor, per socket address and in total.
+- Error answers carry only the application's own sentences; details go to the log.
+- Settings that can't be used are logged, and on/off settings take the usual words.
+- History's digests are version 3 and are made again by themselves.
+- Profile changes are announced at most once a second.
+
+Fixed:
+
+- A qualifying lap could be filed under the tyres before it, in Compare and in History's tyre filter.
+- "The log says why" is true now: it names the session and the cause.
+- Calendar events could link to an address that the request made up.
+- A profile change the server didn't take was lost; it is kept on the device to be saved again.
+- A `profiles.json` that couldn't be read is kept instead of being written over.
+- A calendar that couldn't be written to disk counted as not fetched.
+- A request body that was too large for `/api/seen` or an import is answered with 413.
+- A failed replay window was asked for again at once, over and over.
+- The page no longer loses your place under a dialog or after a redraw during a touch.
+- Views say when a recording fails to load or an answer makes no sense, and offer to try again.
 
 ### Added
 
